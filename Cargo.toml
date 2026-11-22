@@ -54,17 +54,17 @@ imagesize = "0.14.0"
 # webp,avif} pin to magetypes/archmage versions that aren't all aligned on
 # crates.io as of 2026-05. We can swap to zenjpeg encoding once the
 # transitive version skew lands.
-zenpixels = "0.2.11"
+zenpixels = "0.2.16"
 zenresize = "0.3.1"
 jpeg-decoder = "0.3"
 jpeg-encoder = "0.6"
 png = "0.17"
 image-webp = "0.2"
-zenavif = { version = "0.1.7", default-features = false }
+zenavif = { version = "0.1.6", default-features = false }
 zenjxl-decoder = { version = "0.3.8", default-features = false }
 parquet = { version = "59.1.0", default-features = false, features = ["zstd", "snap", "flate2", "brotli", "lz4", "flate2-rust_backend"] }
 fast-ssim2 = { version = "0.8.2", features = ["imgref"] }
-imgref = "1.12.2"
+imgref = "1.12.3"
 futures-util = "0.3.33"
 
 [dev-dependencies]

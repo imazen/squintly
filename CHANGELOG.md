@@ -67,6 +67,7 @@
   rather than admitting the pair.
 
 ### Changed
+- **Upgraded `archmage`, `archmage-macros`, and `magetypes` in `Cargo.lock` from `0.9.32` to `0.9.33`.**
 - **Updated Cargo and npm dependencies (`Cargo.toml`, `Cargo.lock`, `web/package.json`, `web/package-lock.json`).** Bumped `zenpixels` to `0.2.16` and `imgref` to `1.12.3`, switched `zenavif` from the yanked `0.1.7` requirement to `0.1.6` so lockfile resolution succeeds cleanly, and updated `Cargo.lock` (`cmov` `0.5.4`, `quinn-proto` `0.11.19`, `archmage`/`magetypes` `0.9.32`, `tokio` `1.54.1`, `serde` `1.0.229`, `serde_json` `1.0.154`, `thiserror` `2.0.21`, `zenjxl-decoder` `0.3.10`). Updated `web/` dependencies (`vite` `8.3.8`, `tsx` `4.23.15`, `esbuild` `0.28.2`, `postcss` `8.5.33`, `nanoid` `3.3.20`, `@playwright/test` `1.65.1`, `@types/node` `22.20.5`, `typescript` `5.9.3`), clearing all npm audit advisories.
 - **The quality ladder is spaced by measured perceptual distance**, not quality
   units: 17 rungs replacing 6. The old grid's adjacent gaps ran 5.7–17.3 ssim2

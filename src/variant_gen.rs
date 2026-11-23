@@ -295,32 +295,76 @@ fn decode_avif(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), VariantError> {
     let channels = descriptor.channels();
     let stride = buffer.stride();
     let raw = buffer.into_vec();
-    // PixelBuffer rows are `stride` bytes each, but the first `width *
-    // channels` bytes per row are pixel data. Repack into a tightly-packed
-    // RGBA Vec<u8>.
-    let row_bytes = (w as usize) * channels;
-    let mut packed = Vec::with_capacity((w as usize) * (h as usize) * channels);
-    for row in 0..(h as usize) {
-        let off = row * stride;
-        if off + row_bytes > raw.len() {
-            return Err(VariantError::Decode(format!(
-                "avif: short buffer (stride={stride} row={row} len={})",
-                raw.len()
-            )));
-        }
-        packed.extend_from_slice(&raw[off..off + row_bytes]);
-    }
-    let rgba = match channels {
-        4 => packed,
-        3 => rgb_to_rgba(&packed),
-        1 => luma_to_rgba(&packed),
-        n => {
-            return Err(VariantError::Decode(format!(
-                "avif: unexpected channel count {n}"
-            )));
-        }
-    };
+    let rgba = repack_avif_planes_to_rgba(&raw, w, h, stride, channels)?;
     Ok((rgba, w, h))
+}
+
+/// Repack strided decoded pixel rows (`1`, `3`, or `4` channels) into tightly packed RGBA8
+/// in a single pass without an intermediate packed buffer.
+pub fn repack_avif_planes_to_rgba(
+    raw: &[u8],
+    w: u32,
+    h: u32,
+    stride: usize,
+    channels: usize,
+) -> Result<Vec<u8>, VariantError> {
+    let width = w as usize;
+    let height = h as usize;
+    let row_bytes = width
+        .checked_mul(channels)
+        .ok_or_else(|| VariantError::Decode("avif: image dimensions overflow".into()))?;
+    if !matches!(channels, 1 | 3 | 4) {
+        return Err(VariantError::Decode(format!(
+            "avif: unexpected channel count {channels}"
+        )));
+    }
+    if height > 0 {
+        let last_end = (height - 1)
+            .checked_mul(stride)
+            .and_then(|off| off.checked_add(row_bytes))
+            .ok_or_else(|| VariantError::Decode("avif: stride overflow".into()))?;
+        if last_end > raw.len() {
+            // Preserve per-row diagnostic detail matching sequential bounds check.
+            for row in 0..height {
+                let off = row * stride;
+                if off + row_bytes > raw.len() {
+                    return Err(VariantError::Decode(format!(
+                        "avif: short buffer (stride={stride} row={row} len={})",
+                        raw.len()
+                    )));
+                }
+            }
+        }
+    }
+
+    let out_len = width * height * 4;
+    let mut rgba = Vec::with_capacity(out_len);
+    match channels {
+        4 => {
+            for row in 0..height {
+                let off = row * stride;
+                rgba.extend_from_slice(&raw[off..off + row_bytes]);
+            }
+        }
+        3 => {
+            for row in 0..height {
+                let off = row * stride;
+                for chunk in raw[off..off + row_bytes].chunks_exact(3) {
+                    rgba.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 0xff]);
+                }
+            }
+        }
+        1 => {
+            for row in 0..height {
+                let off = row * stride;
+                for &v in &raw[off..off + row_bytes] {
+                    rgba.extend_from_slice(&[v, v, v, 0xff]);
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(rgba)
 }
 
 fn rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
@@ -505,5 +549,48 @@ mod tests {
         assert!(v.bytes.starts_with(b"\xff\xd8\xff"));
         assert_eq!(v.mime, "image/jpeg");
         assert_eq!(v.format.label(), "jpeg-q80");
+    }
+
+    #[test]
+    fn repack_avif_planes_to_rgba_strided_and_bounds() {
+        // 4 channels with row padding (stride 12 > w*4=8)
+        let src4 = vec![
+            1, 2, 3, 4, 5, 6, 7, 8, 99, 99, 99, 99, // row 0 + pad
+            9, 10, 11, 12, 13, 14, 15, 16, 88, 88, 88, 88, // row 1 + pad
+        ];
+        assert_eq!(
+            repack_avif_planes_to_rgba(&src4, 2, 2, 12, 4).unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        );
+
+        // 3 channels with row padding (stride 8 > w*3=6)
+        let src3 = vec![
+            10, 20, 30, 40, 50, 60, 77, 77, // row 0 + pad
+            11, 21, 31, 41, 51, 61, 66, 66, // row 1 + pad
+        ];
+        assert_eq!(
+            repack_avif_planes_to_rgba(&src3, 2, 2, 8, 3).unwrap(),
+            vec![
+                10, 20, 30, 255, 40, 50, 60, 255, //
+                11, 21, 31, 255, 41, 51, 61, 255,
+            ]
+        );
+
+        // 1 channel with row padding (stride 4 > w=2)
+        let src1 = vec![
+            15, 25, 99, 99, // row 0 + pad
+            35, 45, 88, 88, // row 1 + pad
+        ];
+        assert_eq!(
+            repack_avif_planes_to_rgba(&src1, 2, 2, 4, 1).unwrap(),
+            vec![
+                15, 15, 15, 255, 25, 25, 25, 255, //
+                35, 35, 35, 255, 45, 45, 45, 255,
+            ]
+        );
+
+        // Short buffer triggers Err cleanly
+        assert!(repack_avif_planes_to_rgba(&src3[..12], 2, 2, 8, 3).is_err());
+        assert!(repack_avif_planes_to_rgba(&src4, 2, 2, 8, 2).is_err());
     }
 }

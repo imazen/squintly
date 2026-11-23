@@ -18,9 +18,15 @@ path = "src/main.rs"
 [[bin]]
 name = "squintly-score"
 path = "src/bin/score.rs"
+required-features = ["score"]
 
 [lib]
 path = "src/lib.rs"
+
+[features]
+default = []
+# Enable offline SSIMULACRA2 scoring binary (`squintly-score`) with `fast-ssim2`.
+score = ["dep:fast-ssim2"]
 
 [dependencies]
 axum = { version = "0.8", features = ["macros", "multipart"] }
@@ -63,18 +69,23 @@ image-webp = "0.2"
 zenavif = { version = "0.1.6", default-features = false }
 zenjxl-decoder = { version = "0.3.8", default-features = false }
 parquet = { version = "59.1.0", default-features = false, features = ["zstd", "snap", "flate2", "brotli", "lz4", "flate2-rust_backend"] }
-fast-ssim2 = { version = "0.8.2", features = ["imgref"] }
+fast-ssim2 = { version = "0.8.2", features = ["imgref"], optional = true }
 imgref = "1.12.3"
 futures-util = "0.3.33"
 
 [dev-dependencies]
 tempfile = "3"
+zenbench = "0.1.11"
 # `cookies` is dev-only: the auth tests need a cookie jar to act as a browser
 # carrying a session across requests. The library itself never needs one.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "cookies"] }
 
+[[bench]]
+name = "avif_repack"
+harness = false
+
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = true
 codegen-units = 1
 strip = "symbols"

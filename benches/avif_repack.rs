@@ -15,6 +15,13 @@ fn make_strided_plane(w: u32, h: u32, stride: usize, channels: usize) -> Vec<u8>
 }
 
 fn bench_avif_repack(suite: &mut Suite) {
+    let is_smoke = cfg!(debug_assertions) || std::env::args().any(|arg| arg == "--test");
+    if is_smoke {
+        // Asymmetric hybrid/3D-V-Cache CPUs refuse pinned benchmark placement
+        // when `cargo test --all-targets` runs the bench binary in `--test`
+        // smoke mode. Keep strict placement for real release benchmarks.
+        suite.cpu_policy(zenbench::platform::CpuPolicy::Unrestricted);
+    }
     let (w, h) = (1920u32, 1080u32);
     for (label, channels, pad) in [
         ("rgb8_1080p", 3usize, 64usize),

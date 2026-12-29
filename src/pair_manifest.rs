@@ -391,7 +391,9 @@ pub async fn progress(
     .bind(study_id)
     .fetch_all(pool)
     .await?;
-    let block_size = DEFAULT_BLOCK_SIZE;
+    let block_size = crate::studies::by_id(study_id)
+        .map(|s| s.block_size)
+        .unwrap_or(DEFAULT_BLOCK_SIZE);
     let (answered_in_block, break_recommended) = block_status(answered, block_size);
     Ok(Progress {
         study_id: study_id.to_string(),

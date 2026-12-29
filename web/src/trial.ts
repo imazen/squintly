@@ -9,7 +9,9 @@ import {
   listStudies,
   nextTrial,
   recordResponse,
+  studyPairProgress,
   type LeaderboardRow,
+  type StudyPairProgress,
   type TrialPayload,
 } from './api';
 import { captureTrial, getObserverId, loadCalibration, loadStudyId, saveStudyId } from './conditions';
@@ -200,6 +202,8 @@ export function startTrials(
   /// why the bar counts what it counts: it is showing a real boundary, not a
   /// made-up one, which is the only kind of progress bar worth drawing.
   let lapProgress: { done: number; per: number } | null = null;
+  /// Latest server-side session-block progress for pre-mined manifest studies.
+  let manifestProgress: StudyPairProgress | null = null;
 
   const calib = loadCalibration();
 
@@ -291,6 +295,16 @@ export function startTrials(
     };
 
     const isPair = trial.kind === 'pair';
+    const zoomLadder =
+      trial.zoom_stops && trial.zoom_stops.length > 0
+        ? trial.zoom_stops.filter((z) => Number.isInteger(z) && z >= 1)
+        : ZOOM_LADDER;
+    if (!zoomLadder.includes(zoomFactor)) {
+      zoomFactor = zoomLadder.reduce((best, z) =>
+        Math.abs(z - zoomFactor) < Math.abs(best - zoomFactor) ? z : best,
+      );
+      state.zoomFactor = zoomFactor;
+    }
     const corpus = trial.source_corpus ?? 'unknown';
     const licId = trial.source_license_id;
     const licLabel = trial.source_license_label;
@@ -316,12 +330,20 @@ export function startTrials(
          </label>`
       : '';
 
+    const blockText =
+      trial.is_manifest_study && manifestProgress && manifestProgress.planned > 0
+        ? `blk ${Math.floor(manifestProgress.answered / manifestProgress.block_size) + 1} · ${manifestProgress.answered_in_block}/${manifestProgress.block_size}`
+        : '';
+
     root.innerHTML = `
-      <div class="trial" data-trial-id="${trial.trial_id}" data-input-mode="${inputMode}">
+      <div class="trial" data-trial-id="${trial.trial_id}" data-input-mode="${inputMode}"${
+        trial.requires_hdr ? ' data-hdr="1"' : ''
+      }>
         <div class="progress" id="trial-chrome">
           <button class="signin-chip" id="chrome-signin" title="Sign in to carry your ratings to another device"${signedIn ? ' hidden' : ''}>sign in</button>
           <span class="study-badge" id="study-badge">${escapeHtml(studyShortName ?? '')}</span>
           <span>${trialCounterLabel(trial.kind, trialCount + 1)}</span>
+          <span class="block-badge" id="block-badge"${blockText ? '' : ' hidden'}>${escapeHtml(blockText)}</span>
           <span class="trial-license" data-corpus="${escapeAttr(corpus)}" data-license-id="${escapeAttr(licId)}" title="${escapeAttr(`${trial.source_filename ?? corpus} · ${corpus} · ${licLabel}`)}">${
             trial.source_group ? `<span class="src-group">${escapeHtml(trial.source_group)}</span> ` : ''
           }${escapeHtml(trial.source_label ?? corpus)}</span>
@@ -388,6 +410,18 @@ export function startTrials(
     // arrives from listStudies), so measuring during render would measure an
     // empty bar and never collapse.
     requestAnimationFrame(fitChrome);
+    if (trial.is_manifest_study) {
+      void studyPairProgress(sessionId).then((p) => {
+        if (!p || currentTrial?.trial_id !== trial.trial_id) return;
+        manifestProgress = p;
+        const el = root.querySelector<HTMLElement>('#block-badge');
+        if (el && p.planned > 0) {
+          el.textContent = `blk ${Math.floor(p.answered / p.block_size) + 1} · ${p.answered_in_block}/${p.block_size}`;
+          el.hidden = false;
+          fitChrome();
+        }
+      });
+    }
 
     // ---- every variant is loaded up front -------------------------------
     //
@@ -448,6 +482,9 @@ export function startTrials(
     // simply never appeared.
     /// Which arms must have been looked at before an answer is allowed.
     function requiredViews(): View[] {
+      if (trial.require_ref_view) {
+        return isPair ? ['a', 'b', 'ref'] : ['a', 'ref'];
+      }
       return isPair ? ['a', 'b'] : ['a'];
     }
     function allSeen(): boolean {
@@ -466,7 +503,11 @@ export function startTrials(
     /// centring once the box overflows its container. See the note in
     /// `style.css`.
     const applyPan = () => {
-      const t = `translate(-50%, -50%) translate(${pan.x}px, ${pan.y}px)`;
+      // Snap pan translation to the device-pixel raster grid so integer zoom
+      // never lands on a half-pixel offset (STUDY_READINESS_2026-09-15 §3).
+      const sx = Math.round(pan.x * dpr) / dpr;
+      const sy = Math.round(pan.y * dpr) / dpr;
+      const t = `translate(-50%, -50%) translate(${sx}px, ${sy}px)`;
       for (const v of views) layers[v].style.transform = t;
     };
 
@@ -703,6 +744,12 @@ export function startTrials(
 
     const applyZoom = (next: number) => {
       if (next === zoom || !Number.isFinite(next) || next < 1) return;
+      if (!zoomLadder.includes(next)) {
+        next = zoomLadder.reduce((best, z) =>
+          Math.abs(z - next) < Math.abs(best - next) ? z : best,
+        );
+        if (next === zoom) return;
+      }
       // Keep whatever is centred, centred: at 1×→2× the same feature sits
       // twice as far from centre, so the offset scales with it.
       const ratio = next / zoom;
@@ -720,8 +767,8 @@ export function startTrials(
       recomputePanLimits();
     };
     const stepZoom = (dir: 1 | -1) => {
-      const i = ZOOM_LADDER.indexOf(zoom);
-      const next = ZOOM_LADDER[Math.max(0, Math.min(ZOOM_LADDER.length - 1, (i < 0 ? 0 : i) + dir))];
+      const i = zoomLadder.indexOf(zoom);
+      const next = zoomLadder[Math.max(0, Math.min(zoomLadder.length - 1, (i < 0 ? 0 : i) + dir))];
       applyZoom(next);
     };
 
@@ -878,12 +925,12 @@ export function startTrials(
       if (!el.naturalWidth || !el.naturalHeight) return 1;
       const r = viewport.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return 1;
-      for (const z of ZOOM_LADDER) {
+      for (const z of zoomLadder) {
         if ((el.naturalWidth * z) / dpr >= r.width && (el.naturalHeight * z) / dpr >= r.height) {
           return z;
         }
       }
-      return ZOOM_LADDER[ZOOM_LADDER.length - 1];
+      return zoomLadder[zoomLadder.length - 1];
     };
 
     /// Raise magnification if the stimulus does not fill the frame.
@@ -1008,8 +1055,8 @@ export function startTrials(
         if (pinchStartDist > 0 && d > 0) {
           state.zoomUsed = true;
           const want = pinchStartZoom * (d / pinchStartDist);
-          let nearest = ZOOM_LADDER[0];
-          for (const z of ZOOM_LADDER) {
+          let nearest = zoomLadder[0];
+          for (const z of zoomLadder) {
             if (Math.abs(z - want) < Math.abs(nearest - want)) nearest = z;
           }
           applyZoom(nearest);
@@ -1147,7 +1194,7 @@ export function startTrials(
     /// that does not exist and leaves the observer stuck at a disabled panel
     /// with no idea what it wants.
     function gateHintFor(missing: View[]): string {
-      const names = missing.map((v) => (v === 'a' ? 'A' : 'B'));
+      const names = missing.map((v) => (v === 'a' ? 'A' : v === 'b' ? 'B' : 'Original'));
       if (inputMode === 'tap') return `look at ${names.join(' and ')} first`;
       // A single-stimulus trial has no left/right split to describe — under
       // `hold` either half shows the one image, and under `buttons` either
@@ -1324,7 +1371,7 @@ export function startTrials(
         if (k === 'b' || k === 'B') return commit('b');
         if (k === 'c' || k === 'C' || k === 't' || k === 'T') return commit('tie');
         const z = Number(k);
-        if (ZOOM_LADDER.includes(z)) {
+        if (zoomLadder.includes(z)) {
           e.preventDefault();
           applyZoom(z);
         }
@@ -1374,6 +1421,10 @@ export function startTrials(
         ['kind', trial.kind],
         ['session', sessionId],
         ['study', loadStudyId() ?? '(default)'],
+        ...(trial.study_pair_id ? [['pair id', trial.study_pair_id] as [string, string]] : []),
+        ...(trial.study_pair_stratum
+          ? [['pair stratum', trial.study_pair_stratum] as [string, string]]
+          : []),
         ...(trial.source_filename ? [['source file', trial.source_filename] as [string, string]] : []),
         ['source sha256', trial.source_hash],
         ['source size', `${trial.source_w} x ${trial.source_h}`],
@@ -1383,7 +1434,7 @@ export function startTrials(
         ...arm('A', trial.a),
         ...(trial.b ? arm('B', trial.b) : []),
         ['input mode', inputMode],
-        ['magnification', `${zoomFactor}x`],
+        ['magnification', `${zoomFactor}x (allowed: ${zoomLadder.join('x/')}x)`],
         ['device pixel ratio', String(devicePixelRatio)],
         ['build', buildCommit ?? 'unknown'],
       ];
@@ -1498,7 +1549,7 @@ export function startTrials(
             ['u', 'take back the previous answer'],
             ['← →', 'cycle A → B → Original'],
             ['space (hold)', 'peek at the original'],
-            ['1 – 8', 'magnify by that whole factor'],
+            [`${zoomLadder.join(' / ')}`, 'magnify by that whole factor'],
           ]
         : [
             ['1 – 4', 'answer: imperceptible → I hate it'],
@@ -1651,7 +1702,7 @@ export function startTrials(
     // 1px of slack throughout: sub-pixel layout puts scrollWidth a fraction
     // above clientWidth on rows that visibly fit, and collapsing those would
     // hide the labels on screens with room for them.
-    const squeezed = [...bar.querySelectorAll<HTMLElement>('.study-badge, .trial-license')].some(
+    const squeezed = [...bar.querySelectorAll<HTMLElement>('.study-badge, .block-badge, .trial-license')].some(
       (el) => el.scrollWidth > el.clientWidth + 1,
     );
     if (squeezed || bar.scrollWidth > bar.clientWidth + 1) bar.classList.add('collapsed');
@@ -1754,6 +1805,19 @@ export function startTrials(
     // past that would show an undo button that 409s.
     while (undoStack.length > UNDO_DEPTH) undoStack.shift();
     trialCount += 1;
+    if (trial.is_manifest_study) {
+      const p = await studyPairProgress(sessionId);
+      if (p) manifestProgress = p;
+      if (p?.break_recommended) {
+        renderBreak(() => fetchAndRender(), {
+          title: `Block complete (${p.answered}/${p.planned}) — take a 30 s break`,
+          subtitle: `You finished a ${p.block_size}-trial block. Resting between blocks follows the ITU-R BT.500 / AIC-HDR2025 fatigue norm.`,
+        });
+        return;
+      }
+      void fetchAndRender();
+      return;
+    }
     if (trialCount > 0 && trialCount % 25 === 0) {
       renderBreak(() => fetchAndRender());
     } else {
@@ -1761,12 +1825,15 @@ export function startTrials(
     }
   };
 
-  const renderBreak = (onResume: () => void) => {
+  const renderBreak = (
+    onResume: () => void,
+    copy: { title?: string; subtitle?: string } = {},
+  ) => {
     let remaining = 30;
     root.innerHTML = `
-      <div class="screen center">
-        <h1>Take a 30 s break</h1>
-        <p class="muted">Look out a window or just blink.</p>
+      <div class="screen center" data-screen="break">
+        <h1>${escapeHtml(copy.title ?? 'Take a 30 s break')}</h1>
+        <p class="muted">${escapeHtml(copy.subtitle ?? 'Look out a window or just blink.')}</p>
         <p style="font-size: 3rem; margin: 0;" id="t">${remaining}</p>
         <button id="resume" class="primary" disabled>Resume</button>
       </div>

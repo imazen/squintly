@@ -73,6 +73,11 @@ pub const FAMILIES: &[Family] = &[
         blurb: "libjxl perceptual distance; ~1.0 is roughly the just-noticeable point",
     },
     Family {
+        prefix: "fast_ssim2",
+        direction: Direction::HigherIsBetter,
+        blurb: "fast-ssim2 SSIMULACRA2; 90 is about visually lossless, 70 high, 30 low",
+    },
+    Family {
         prefix: "ssim2",
         direction: Direction::HigherIsBetter,
         blurb: "SSIMULACRA2; 90 is about visually lossless, 70 high, 30 low",
@@ -96,6 +101,81 @@ pub const FAMILIES: &[Family] = &[
         prefix: "cvvdp",
         direction: Direction::HigherIsBetter,
         blurb: "ColorVideoVDP in JOD 0–10; 10 is imperceptible",
+    },
+    Family {
+        prefix: "haarpsi",
+        direction: Direction::HigherIsBetter,
+        blurb: "HaarPSI in [0,1]; 1 is identical",
+    },
+    Family {
+        prefix: "fsimgrad",
+        direction: Direction::LowerIsBetter,
+        blurb: "FsimGrad JND distortion head; 0 is identical, higher is worse",
+    },
+    Family {
+        prefix: "fsim",
+        direction: Direction::HigherIsBetter,
+        blurb: "FSIM / FSIMc similarity in [0,1]; 1 is identical",
+    },
+    Family {
+        prefix: "mad",
+        direction: Direction::LowerIsBetter,
+        blurb: "Most Apparent Distortion (MAD); 0 is identical, higher is worse",
+    },
+    Family {
+        prefix: "vmaf",
+        direction: Direction::HigherIsBetter,
+        blurb: "VMAF / VMAF-NEG quality in [0,100]; higher is better",
+    },
+    Family {
+        prefix: "zensimc_score",
+        direction: Direction::HigherIsBetter,
+        blurb: "zensimc V9 quality score (higher is closer to original)",
+    },
+    Family {
+        prefix: "zensimc",
+        direction: Direction::LowerIsBetter,
+        blurb: "zensimc V9 predicted JND distortion (0 is identical, higher is worse)",
+    },
+    Family {
+        prefix: "flagship_v9_score",
+        direction: Direction::HigherIsBetter,
+        blurb: "FlagshipV9 quality score (higher is closer to original)",
+    },
+    Family {
+        prefix: "flagship_v9",
+        direction: Direction::LowerIsBetter,
+        blurb: "FlagshipV9 predicted JND distortion (0 is identical, higher is worse)",
+    },
+    Family {
+        prefix: "fast_v9_score",
+        direction: Direction::HigherIsBetter,
+        blurb: "FastV9 quality score (higher is closer to original)",
+    },
+    Family {
+        prefix: "fast_v9",
+        direction: Direction::LowerIsBetter,
+        blurb: "FastV9 predicted JND distortion (0 is identical, higher is worse)",
+    },
+    Family {
+        prefix: "zero_aic_v9_score",
+        direction: Direction::HigherIsBetter,
+        blurb: "ZeroAicV9 quality score (higher is closer to original)",
+    },
+    Family {
+        prefix: "zero_aic_v9",
+        direction: Direction::LowerIsBetter,
+        blurb: "ZeroAicV9 predicted JND distortion (0 is identical, higher is worse)",
+    },
+    Family {
+        prefix: "nnls_jnd",
+        direction: Direction::LowerIsBetter,
+        blurb: "NNLS HDR JND predictor (0 is identical, higher is worse)",
+    },
+    Family {
+        prefix: "globy",
+        direction: Direction::LowerIsBetter,
+        blurb: "GlobY_dMuAbs HDR distortion feature/head (higher is worse)",
     },
     Family {
         prefix: "zensim",
@@ -456,6 +536,17 @@ mod tests {
             direction_of("score_butteraugli_pnorm3_gpu"),
             Direction::LowerIsBetter
         );
+        assert_eq!(direction_of("fast_ssim2"), Direction::HigherIsBetter);
+        assert_eq!(direction_of("haarpsi"), Direction::HigherIsBetter);
+        assert_eq!(direction_of("mad"), Direction::LowerIsBetter);
+        assert_eq!(direction_of("flagship_v9_jnd"), Direction::LowerIsBetter);
+        assert_eq!(direction_of("fast_v9_jnd"), Direction::LowerIsBetter);
+        assert_eq!(direction_of("zero_aic_v9_jnd"), Direction::LowerIsBetter);
+        assert_eq!(direction_of("zensimc_jnd"), Direction::LowerIsBetter);
+        assert_eq!(direction_of("zensimc_score"), Direction::HigherIsBetter);
+        assert_eq!(direction_of("nnls_jnd"), Direction::LowerIsBetter);
+        assert_eq!(direction_of("globy_dmuabs"), Direction::LowerIsBetter);
+        assert_eq!(direction_of("fsimgrad_jnd"), Direction::LowerIsBetter);
     }
 
     #[test]

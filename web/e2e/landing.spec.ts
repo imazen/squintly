@@ -121,10 +121,20 @@ test.describe('the front page', () => {
 });
 
 test.describe('the JXL flag instruction', () => {
-  // Headless Chromium does not decode JXL, so the panel is expected to render.
-  // If a future Playwright ships JXL support this test starts skipping itself,
-  // which is why it asserts the *supported* branch too rather than assuming.
+  // Older headless Chromium builds did not decode JXL; Chromium 159+ ships
+  // native JXL decoding by default. Assert the native branch (panel absent
+  // when JXL decodes, present when it does not) and also exercise the
+  // unsupported Chromium advice panel deterministically so the copyable flag
+  // UI stays covered regardless of browser JXL support.
   test('tells a Chromium user how to turn JPEG XL on', async ({ page }) => {
+    await page.addInitScript(() => {
+      // Seed the 7-day codec probe cache without 'jxl' so the unsupported
+      // Chromium advice branch is tested even on Chromium 159+ with native JXL.
+      localStorage.setItem(
+        'squintly:codec_support_v1',
+        JSON.stringify({ ts: Date.now(), ua: navigator.userAgent, supported: ['avif', 'webp'] }),
+      );
+    });
     await gotoLanding(page);
     const panel = page.locator('.jxl-advice');
     await expect(panel).toBeVisible({ timeout: 15_000 });
@@ -136,6 +146,17 @@ test.describe('the JXL flag instruction', () => {
     const flag = page.locator('#jxl-flag');
     await expect(flag).toHaveText(/^(chrome|edge):\/\/flags\/#enable-jxl-image-format$/);
     await expect(page.locator('#jxl-copy')).toBeVisible();
+  });
+
+  test('hides the JXL advice panel when the browser already decodes JPEG XL', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        'squintly:codec_support_v1',
+        JSON.stringify({ ts: Date.now(), ua: navigator.userAgent, supported: ['jxl', 'avif', 'webp'] }),
+      );
+    });
+    await gotoLanding(page);
+    await expect(page.locator('.jxl-advice')).toHaveCount(0);
   });
 
   test('does not block the page from being used', async ({ page }) => {

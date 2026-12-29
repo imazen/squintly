@@ -24,6 +24,9 @@ export interface CreateSessionReq {
   /// Which named study to join (`GET /api/studies`). Omitted = the
   /// deployment's default. An unknown id is rejected, not coerced.
   study_id?: string | null;
+  /// Explicit pre-session HDR display qualification receipt (`web/src/hdr-gate.ts`).
+  hdr_qualified?: boolean;
+  hdr_qual_json?: string | null;
 }
 
 export interface CreateSessionResp {
@@ -76,6 +79,12 @@ export interface TrialPayload {
   a: TrialEncoding;
   b: TrialEncoding | null;
   staircase_target: string | null;
+  zoom_stops?: number[];
+  require_ref_view?: boolean;
+  requires_hdr?: boolean;
+  is_manifest_study?: boolean;
+  study_pair_id?: string | null;
+  study_pair_stratum?: string | null;
 }
 
 export async function nextTrial(session_id: string): Promise<TrialPayload> {
@@ -96,12 +105,38 @@ export interface Study {
   summary: string;
   trial_style: string;
   unlisted: boolean;
+  requires_hdr?: boolean;
+  zoom_stops?: number[];
+  require_ref_view?: boolean;
+  block_size?: number;
 }
 
-export async function listStudies(): Promise<Study[]> {
-  const r = await fetch('/api/studies');
+export async function listStudies(includeEmpty = false): Promise<Study[]> {
+  const q = includeEmpty ? '?include_empty=1' : '';
+  const r = await fetch(`/api/studies${q}`);
   if (!r.ok) throw new Error(`listStudies ${r.status}`);
   return r.json();
+}
+
+export interface StudyPairProgress {
+  study_id: string;
+  planned: number;
+  served: number;
+  answered: number;
+  per_stratum: Array<{ stratum: string; planned: number; answered: number }>;
+  block_size: number;
+  answered_in_block: number;
+  break_recommended: boolean;
+}
+
+export async function studyPairProgress(sessionId: string): Promise<StudyPairProgress | null> {
+  try {
+    const r = await fetch(`/api/study-pairs/progress?session_id=${encodeURIComponent(sessionId)}`);
+    if (!r.ok) return null;
+    return (await r.json()) as StudyPairProgress;
+  } catch {
+    return null;
+  }
 }
 
 export interface ResponseReq {
@@ -260,6 +295,8 @@ export interface StudyProgress {
   short_name: string;
   label: string;
   is_default: boolean;
+  requires_hdr?: boolean;
+  planned_pairs?: number;
   responses: number;
   min_viable_ratings: number;
   ideal_ratings: number;

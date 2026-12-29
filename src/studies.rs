@@ -113,9 +113,23 @@ pub struct Study {
     /// un-gated crowd wants the sieve, a handful of experts has no peer
     /// distribution to be an outlier against. `SQUINTLY_EXCLUSION` overrides.
     pub exclusion_default: bool,
+    /// True when stimuli are native HDR (e.g. PQ16) and MUST NOT be served to
+    /// SDR displays where browser tone-mapping confounds the judgment.
+    /// Hard-gated at both `POST /api/session` and `GET /api/trial/next`.
+    pub requires_hdr: bool,
+    /// Permitted integer magnification factors (never below 1:1 device pixels).
+    pub zoom_stops: &'static [u8],
+    /// Whether the trial response panel requires viewing the original reference
+    /// in addition to the encoded arm(s) before unlocking.
+    pub require_ref_view: bool,
+    /// Session-block size for fatigue breaks (AIC-HDR2025 / BT.500 norm).
+    pub block_size: i64,
     #[serde(skip)]
     pub sampler: SamplerConfig,
 }
+
+const LEGACY_ZOOM_STOPS: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8];
+const BOUNDED_V9_ZOOM_STOPS: &[u8] = &[1, 2, 4];
 
 /// The default when a client doesn't name one. Overridable with
 /// `SQUINTLY_DEFAULT_STUDY`.
@@ -153,6 +167,10 @@ pub const STUDIES: &[Study] = &[
         // "your first sieve" precisely for this regime; §4.3.2 notes the
         // screens barely move a *pre-screened* pipeline, which this is not.
         exclusion_default: true,
+        requires_hdr: false,
+        zoom_stops: LEGACY_ZOOM_STOPS,
+        require_ref_view: false,
+        block_size: 120,
         sampler: SamplerConfig {
             p_single: 0.65,
             p_honeypot: 0.083,
@@ -188,6 +206,10 @@ pub const STUDIES: &[Study] = &[
         // is noise. Screening still runs and is recorded; it just isn't acted
         // on unless someone asks for it.
         exclusion_default: false,
+        requires_hdr: false,
+        zoom_stops: LEGACY_ZOOM_STOPS,
+        require_ref_view: false,
+        block_size: 120,
         sampler: SamplerConfig {
             // Forced choice only. `p_single: 0.0` alone would NOT be enough —
             // see SamplerConfig::pairwise_only for why (fallback to single, and
@@ -240,6 +262,10 @@ pub const STUDIES: &[Study] = &[
         // legitimate thing to want, and retiring the id would break sessions
         // that reference it.
         unlisted: true,
+        requires_hdr: false,
+        zoom_stops: LEGACY_ZOOM_STOPS,
+        require_ref_view: false,
+        block_size: 120,
         sampler: SamplerConfig {
             // IDENTICAL to `ssim2-nonphoto` in every respect except the content
             // filter. That is the whole design — see the note below.
@@ -288,6 +314,10 @@ pub const STUDIES: &[Study] = &[
         // `exclusion.rs`), they are just not acted on. Same reasoning as the
         // other forced-choice studies, one step further: here n IS 1.
         exclusion_default: false,
+        requires_hdr: false,
+        zoom_stops: LEGACY_ZOOM_STOPS,
+        require_ref_view: false,
+        block_size: 120,
         sampler: SamplerConfig {
             p_single: 0.0,
             p_honeypot: 0.0,
@@ -329,6 +359,10 @@ pub const STUDIES: &[Study] = &[
         // the zensr tree, on /mnt/v, or in any R2 bucket (checked 2026-08-01).
         // Listing it now would put visitors on a study that can only 409.
         unlisted: true,
+        requires_hdr: false,
+        zoom_stops: LEGACY_ZOOM_STOPS,
+        require_ref_view: false,
+        block_size: 120,
         sampler: SamplerConfig {
             p_single: 0.0,
             p_honeypot: 0.0,
@@ -351,6 +385,116 @@ pub const STUDIES: &[Study] = &[
             // removal can invent plausible detail that was never there, which
             // reads as an improvement on a preference test and as a fidelity
             // failure on a reference one.
+            pairwise_only: true,
+        },
+    },
+    Study {
+        id: "v9-nonphoto-adjudication",
+        label: "V9 Non-photo metric adjudication (1x/2x/4x A/B)",
+        short_name: "V9 Non-photo",
+        min_viable_ratings: 120,
+        ideal_ratings: 360,
+        is_default: false,
+        summary: "Held-out UI, text, flat vector art, and hybrid graphics where FlagshipV9/FastV9, \
+                  fast_ssim2, butteraugli, HaarPSI, zensim, and MAD disagree — including the \
+                  pre-registered fast_ssim2 vs MAD rungs (R1–R3).",
+        trial_style: "A/B/Original comparisons at 1:1 device pixels with 1x/2x/4x integer zoom.",
+        p_repeat: 0.0,
+        unlisted: false,
+        exclusion_default: false,
+        requires_hdr: false,
+        zoom_stops: BOUNDED_V9_ZOOM_STOPS,
+        require_ref_view: true,
+        block_size: 60,
+        sampler: SamplerConfig {
+            p_single: 0.0,
+            p_honeypot: 0.0,
+            p_anchor: 0.0,
+            content: ContentFilter::NonPhotoOnly,
+            pairing: PairingRule::FromManifest,
+            p_golden_pair: 0.0,
+            pairwise_only: true,
+        },
+    },
+    Study {
+        id: "v9-chroma-vs-luma",
+        label: "V9 Chroma vs luma trade-offs (A/B)",
+        short_name: "V9 Chroma",
+        min_viable_ratings: 100,
+        ideal_ratings: 300,
+        is_default: false,
+        summary: "Held-out comparisons trading chroma subsampling and bleed against luma blur \
+                  and ringing where FlagshipV9 (17% chroma share) disagrees with ZeroAicV9 \
+                  (26–34% chroma), zensim, and fast_ssim2.",
+        trial_style: "A/B/Original comparisons at 1:1 device pixels with 1x/2x/4x integer zoom.",
+        p_repeat: 0.0,
+        unlisted: false,
+        exclusion_default: false,
+        requires_hdr: false,
+        zoom_stops: BOUNDED_V9_ZOOM_STOPS,
+        require_ref_view: true,
+        block_size: 60,
+        sampler: SamplerConfig {
+            p_single: 0.0,
+            p_honeypot: 0.0,
+            p_anchor: 0.0,
+            content: ContentFilter::Any,
+            pairing: PairingRule::FromManifest,
+            p_golden_pair: 0.0,
+            pairwise_only: true,
+        },
+    },
+    Study {
+        id: "v9-rdo-goodhart-check",
+        label: "V9 Codec RDO Goodhart check (A/B)",
+        short_name: "V9 RDO",
+        min_viable_ratings: 100,
+        ideal_ratings: 300,
+        is_default: false,
+        summary: "Real encoder RDO outputs (zenav1-aom, zenav1-svt, jxl-encoder, zenwebp) where \
+                  perceptual judges strongly disagree on whether RDO improved or degraded quality.",
+        trial_style: "A/B/Original comparisons at 1:1 device pixels with 1x/2x/4x integer zoom.",
+        p_repeat: 0.0,
+        unlisted: false,
+        exclusion_default: false,
+        requires_hdr: false,
+        zoom_stops: BOUNDED_V9_ZOOM_STOPS,
+        require_ref_view: true,
+        block_size: 60,
+        sampler: SamplerConfig {
+            p_single: 0.0,
+            p_honeypot: 0.0,
+            p_anchor: 0.0,
+            content: ContentFilter::Any,
+            pairing: PairingRule::FromManifest,
+            p_golden_pair: 0.0,
+            pairwise_only: true,
+        },
+    },
+    Study {
+        id: "v9-hdr-pq16-qual",
+        label: "V9 HDR PQ16 qualification (HDR displays only)",
+        short_name: "V9 HDR",
+        min_viable_ratings: 60,
+        ideal_ratings: 180,
+        is_default: false,
+        summary: "Held-out Display P3 ST 2084 PQ16 conflicts where FlagshipV9, FastV9, GlobY, \
+                  FsimGrad, NNLS, and CVVDP disagree. Strictly gated to HDR-qualified displays.",
+        trial_style: "HDR-only A/B/Original comparisons at 1:1 device pixels with 1x/2x/4x zoom.",
+        p_repeat: 0.0,
+        unlisted: false,
+        exclusion_default: false,
+        requires_hdr: true,
+        zoom_stops: BOUNDED_V9_ZOOM_STOPS,
+        require_ref_view: true,
+        block_size: 40,
+        sampler: SamplerConfig {
+            p_single: 0.0,
+            p_honeypot: 0.0,
+            p_anchor: 0.0,
+            content: ContentFilter::Any,
+            pairing: PairingRule::FromManifest,
+            p_golden_pair: 0.0,
             pairwise_only: true,
         },
     },
@@ -667,5 +811,39 @@ mod target_tests {
         let pairwise = by_id("ssim2-nonphoto").expect("study exists");
         let mixed = by_id("main").expect("study exists");
         assert!(pairwise.min_viable_ratings > mixed.min_viable_ratings);
+    }
+
+    /// All four V9 conflict studies use pre-mined manifests, bounded integer
+    /// zoom (`1x/2x/4x`, never below 1:1), mandatory reference inspection, and
+    /// isolate HDR strictly to `v9-hdr-pq16-qual`.
+    #[test]
+    fn v9_conflict_studies_follow_manifest_zoom_and_hdr_invariants() {
+        let v9_ids = [
+            "v9-nonphoto-adjudication",
+            "v9-chroma-vs-luma",
+            "v9-rdo-goodhart-check",
+            "v9-hdr-pq16-qual",
+        ];
+        for id in v9_ids {
+            let s = by_id(id).expect("v9 study must exist");
+            assert_eq!(s.sampler.pairing, PairingRule::FromManifest, "{id}");
+            assert!(s.sampler.pairwise_only, "{id}");
+            assert_eq!(s.p_repeat, 0.0, "{id} carries planned repeats in manifest");
+            assert_eq!(
+                s.sampler.p_golden_pair, 0.0,
+                "{id} carries planned controls in manifest"
+            );
+            assert_eq!(s.zoom_stops, &[1, 2, 4], "{id} bounded integer zoom");
+            assert!(
+                s.zoom_stops.iter().all(|&z| z >= 1),
+                "{id} must never zoom below 1:1"
+            );
+            assert!(s.require_ref_view, "{id} must require viewing reference");
+            assert_eq!(
+                s.requires_hdr,
+                id == "v9-hdr-pq16-qual",
+                "{id} HDR flag mismatch"
+            );
+        }
     }
 }

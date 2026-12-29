@@ -119,7 +119,9 @@ impl Harness {
                 "/trial/{id}/response",
                 axum::routing::post(handlers::record_response),
             )
-            .route("/session", axum::routing::post(handlers::create_session));
+            .route("/session", axum::routing::post(handlers::create_session))
+            .route("/studies", get(handlers::list_studies))
+            .route("/export/responses.tsv", get(handlers::export_responses));
         let app = Router::new().nest("/api", api).with_state(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -430,5 +432,122 @@ async fn progress_is_reported_per_stratum() -> Result<()> {
     assert_eq!(by["ladder"], (1, 1));
     assert_eq!(by["calibration"], (1, 0));
     assert_eq!(by["repeat"], (1, 0));
+    Ok(())
+}
+
+/// SDR devices must never be allowed to open a session or receive a trial on
+/// `v9-hdr-pq16-qual`, while an HDR-qualified P3/Rec.2020 display succeeds and
+/// carries `hdr_qualified=1` plus `study_pair_id` into `responses.tsv`.
+#[tokio::test]
+async fn hdr_study_hard_gates_sdr_devices_and_serves_qualified_hdr_displays() -> Result<()> {
+    let h = Harness::new().await?;
+    let rows = squintly::pair_manifest::parse_delimited(
+        "pair_id\tseq\tsource_hash\ta_encoding_id\tb_encoding_id\tstratum\n\
+         hdr_p1\t0\tsrc0000000000001\te1jpeg85\te1avif60\thdr_conflict\n",
+        b'\t',
+    )
+    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    squintly::pair_manifest::ingest(&h.pool, "v9-hdr-pq16-qual", &rows)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+
+    // Empty V9 SDR studies stay hidden until ingested, while the ingested HDR
+    // study becomes visible in `/api/studies`.
+    let listed: Vec<serde_json::Value> = h
+        .client
+        .get(format!("{}/api/studies", h.base))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let ids: Vec<&str> = listed.iter().filter_map(|v| v["id"].as_str()).collect();
+    assert!(ids.contains(&"v9-hdr-pq16-qual"));
+    assert!(!ids.contains(&"v9-nonphoto-adjudication"));
+
+    // SDR display: refused with 403.
+    let sdr = h
+        .client
+        .post(format!("{}/api/session", h.base))
+        .json(&json!({
+            "device_pixel_ratio": 2.0,
+            "screen_width_css": 390,
+            "screen_height_css": 844,
+            "color_gamut": "srgb",
+            "dynamic_range_high": false,
+            "hdr_qualified": false,
+            "study_id": "v9-hdr-pq16-qual"
+        }))
+        .send()
+        .await?;
+    assert_eq!(sdr.status(), StatusCode::FORBIDDEN);
+
+    // dynamic-range: high alone without explicit HDR qualification: refused.
+    let unqual = h
+        .client
+        .post(format!("{}/api/session", h.base))
+        .json(&json!({
+            "device_pixel_ratio": 2.0,
+            "screen_width_css": 390,
+            "screen_height_css": 844,
+            "color_gamut": "p3",
+            "dynamic_range_high": true,
+            "hdr_qualified": false,
+            "study_id": "v9-hdr-pq16-qual"
+        }))
+        .send()
+        .await?;
+    assert_eq!(unqual.status(), StatusCode::FORBIDDEN);
+
+    // Fully qualified HDR P3 display: allowed, serves bounded 1x/2x/4x trial.
+    let ok_resp = h
+        .client
+        .post(format!("{}/api/session", h.base))
+        .json(&json!({
+            "device_pixel_ratio": 3.0,
+            "screen_width_css": 390,
+            "screen_height_css": 844,
+            "color_gamut": "p3",
+            "dynamic_range_high": true,
+            "hdr_qualified": true,
+            "hdr_qual_json": "{\"verified\":true}",
+            "study_id": "v9-hdr-pq16-qual"
+        }))
+        .send()
+        .await?;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let sess: serde_json::Value = ok_resp.json().await?;
+    let sid = sess["session_id"].as_str().unwrap();
+
+    let trial = h.serve_and_answer(sid, "a").await?;
+    assert_eq!(trial["requires_hdr"], json!(true));
+    assert_eq!(trial["require_ref_view"], json!(true));
+    assert_eq!(trial["zoom_stops"], json!([1, 2, 4]));
+    assert_eq!(trial["study_pair_id"], json!("hdr_p1"));
+
+    let tsv = h
+        .client
+        .get(format!("{}/api/export/responses.tsv", h.base))
+        .send()
+        .await?
+        .text()
+        .await?;
+    let mut lines = tsv.lines();
+    let cols: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    let row: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    assert_eq!(
+        row[cols.iter().position(|&c| c == "study_pair_id").unwrap()],
+        "hdr_p1"
+    );
+    assert_eq!(
+        row[cols
+            .iter()
+            .position(|&c| c == "study_pair_stratum")
+            .unwrap()],
+        "hdr_conflict"
+    );
+    assert_eq!(
+        row[cols.iter().position(|&c| c == "hdr_qualified").unwrap()],
+        "1"
+    );
     Ok(())
 }

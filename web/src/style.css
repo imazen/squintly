@@ -2063,8 +2063,79 @@ button.secondary:hover { background: rgba(74, 209, 255, 0.10); }
    tap away. The trial counter and the controls are what remain, because they
    are the ones that change between trials. */
 .progress.collapsed .study-badge,
+.progress.collapsed .block-badge,
 .progress.collapsed .trial-license {
   display: none;
+}
+
+.block-badge {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  color: var(--accent);
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+/* ---- HDR display qualification gate & study pills ----------------------- */
+.hdr-pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 65%, transparent);
+  color: var(--warn);
+  vertical-align: middle;
+}
+.hdr-pill.blocked {
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+  color: var(--danger);
+}
+.goal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.goal-foot .goal-legend {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.goal-open {
+  flex: 0 0 auto;
+  padding: 7px 14px;
+  font-size: 0.88rem;
+  border-radius: 999px;
+}
+.hdr-gate {
+  max-width: 560px;
+  margin: 0 auto;
+  gap: 14px;
+  justify-content: center;
+}
+.hdr-check-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.hdr-check-grid > div {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.hdr-check-grid span {
+  font-size: 0.82rem;
+  color: var(--muted);
 }
 
 /* ---- Debrief (web/src/debrief.ts) --------------------------------------- */

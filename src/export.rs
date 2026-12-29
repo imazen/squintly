@@ -704,7 +704,7 @@ const RESPONSES_TSV_HEADER: &str = "trial_id\tsession_id\tobserver_id\tkind\tsou
          \tvisible_w_css\tvisible_h_css\tzoom_factor\tobserver_disposition\tobserver_r_s\
          \tobserver_outlier_rate\texclusion_enforced\tinput_mode\tkeyboard_used\tui_ready_ms\
          \tsource_corpus\tcontent_class\tswitch_count\tms_on_a\tms_on_b\tms_on_ref\
-         \trepeat_of_trial_id\toriginal_choice\trevised_at\trevision_count\tcant_tell_hint_ms\tsource_filename\tprocess_nudges_seen";
+         \trepeat_of_trial_id\toriginal_choice\trevised_at\trevision_count\tcant_tell_hint_ms\tsource_filename\tprocess_nudges_seen\tstudy_pair_id\tstudy_pair_stratum\thdr_qualified";
 
 pub async fn responses_tsv(pool: &SqlitePool) -> Result<String> {
     let mut out = String::new();
@@ -724,12 +724,13 @@ pub async fn responses_tsv(pool: &SqlitePool) -> Result<String> {
                 r.input_mode, r.keyboard_used, r.ui_ready_ms, t.source_corpus, t.content_class, \
                 r.switch_count, r.ms_on_a, r.ms_on_b, r.ms_on_ref, t.repeat_of_trial_id, \
                 r.original_choice, r.revised_at, r.revision_count, r.cant_tell_hint_ms, \
-                t.source_filename, r.process_nudges_seen \
+                t.source_filename, r.process_nudges_seen, t.study_pair_id, p.stratum, s.hdr_qualified \
          FROM trials t \
          JOIN responses r ON r.trial_id = t.id \
          JOIN sessions  s ON s.id = t.session_id \
          JOIN observers o ON o.id = s.observer_id \
-         LEFT JOIN observer_dispositions d ON d.observer_id = s.observer_id",
+         LEFT JOIN observer_dispositions d ON d.observer_id = s.observer_id \
+         LEFT JOIN study_pairs p ON p.pair_id = t.study_pair_id",
     )
     .fetch_all(pool)
     .await?;

@@ -5,6 +5,7 @@ import { createSession, listStudies, signOut, type Study } from './api';
 import { openSignInModal } from './auth-modal';
 import { renderCalibration } from './calibration';
 import { runCalibration } from './calibration-onboarding';
+import { probeHdrCapabilities, runHdrQualification } from './hdr-gate';
 import { hasChosenInputMode } from './input-mode';
 import { maybeShowInstructions } from './instructions';
 import { renderLanding } from './landing';
@@ -145,18 +146,26 @@ function pickStudy(studies: Study[], stored: string | null): Study | null {
 }
 
 function renderStudyPicker(studies: Study[], chosen: Study | null): string {
+  const hdrCaps = probeHdrCapabilities();
   return `
     <div class="study-picker" id="study-picker">
       <div class="study-picker-label muted">Choose what to help with</div>
       ${studies
-        .map(
-          (s) => `
-        <button class="study-option${s.id === chosen?.id ? ' on' : ''}" data-study="${escapeAttr(s.id)}">
-          <span class="study-name">${escapeHtml(s.label)}</span>
+        .map((s) => {
+          const hdrTag = s.requires_hdr
+            ? `<span class="hdr-pill${hdrCaps.hdrHardwareCapable ? '' : ' blocked'}">${
+                hdrCaps.hdrHardwareCapable ? 'HDR' : 'HDR only'
+              }</span>`
+            : '';
+          return `
+        <button class="study-option${s.id === chosen?.id ? ' on' : ''}" data-study="${escapeAttr(s.id)}"${
+          s.requires_hdr ? ' data-requires-hdr="1"' : ''
+        }>
+          <span class="study-name">${escapeHtml(s.label)} ${hdrTag}</span>
           <span class="study-summary muted">${escapeHtml(s.summary)}</span>
           <span class="study-style">${escapeHtml(s.trial_style)}</span>
-        </button>`,
-        )
+        </button>`;
+        })
         .join('')}
     </div>`;
 }
@@ -276,6 +285,32 @@ async function beginSession(
   const sessionConds = captureSession();
   const calib = loadCalibration();
   const observer = getObserverId();
+  const requestedStudyId = loadStudyId();
+
+  // Separate HDR display qualification gate: HDR studies cannot start on SDR
+  // devices, and HDR-capable devices complete an explicit qualification check
+  // recorded on the session row.
+  let hdrQualified = false;
+  let hdrQualJson: string | null = null;
+  if (requestedStudyId) {
+    try {
+      const studies = await listStudies();
+      const target = studies.find((s) => s.id === requestedStudyId);
+      if (target?.requires_hdr) {
+        const res = await runHdrQualification(root, target.label);
+        if (!res) {
+          saveStudyId(null);
+          await welcome();
+          return;
+        }
+        hdrQualified = res.qualified;
+        hdrQualJson = res.receiptJson;
+      }
+    } catch {
+      /* server enforces the HDR gate authoritatively even if listStudies fails */
+    }
+  }
+
   // On resume the caller already has a screen up that carries the only way out
   // ("start from the beginning instead"). Replacing it with a placeholder would
   // remove that escape while the request is in flight — which is exactly when
@@ -303,7 +338,9 @@ async function beginSession(
       local_date: new Date().toISOString().slice(0, 10),
       supported_codecs: [...support.supported],
       codec_probe_cached: support.cached,
-      study_id: loadStudyId(),
+      study_id: requestedStudyId,
+      hdr_qualified: hdrQualified,
+      hdr_qual_json: hdrQualJson,
     });
     setObserverId(resp.observer_id);
     // Record what the server actually joined us to, so a retired study id in
@@ -394,8 +431,23 @@ function go(path: string, replace = false): void {
   void boot();
 }
 
+function requestedStudyFromLocation(): string | null {
+  const params = new URLSearchParams(location.search);
+  const q = params.get('study')?.trim();
+  if (q) return q;
+  const m = location.pathname.match(/^\/study\/([a-z0-9-]+)\/?$/i);
+  return m ? m[1] : null;
+}
+
 async function boot(): Promise<void> {
-  if (onRatePath()) {
+  const routeStudy = requestedStudyFromLocation();
+  if (routeStudy) {
+    saveStudyId(routeStudy);
+    if (location.pathname.startsWith('/study/')) {
+      history.replaceState({}, '', `${RATE_PATH}?study=${encodeURIComponent(routeStudy)}`);
+    }
+  }
+  if (onRatePath() || location.pathname.startsWith('/study/')) {
     await enterStudy();
     return;
   }
@@ -412,7 +464,10 @@ async function boot(): Promise<void> {
   // for a returning observer, literally into the next trial — so the decision
   // to take part was made on the one screen with nothing on it to decide from.
   await renderLanding(root, {
-    onStart: () => go(RATE_PATH),
+    onStart: (studyId?: string) => {
+      if (studyId) saveStudyId(studyId);
+      go(studyId ? `${RATE_PATH}?study=${encodeURIComponent(studyId)}` : RATE_PATH);
+    },
     onSignIn: () => openSignInModal(),
     onSignOut: async () => {
       await signOut();

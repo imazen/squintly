@@ -193,6 +193,17 @@ pub const MIXED_RESEARCH: LicensePolicy = LicensePolicy {
     attribution_required: true,
 };
 
+pub const BENCHMARK_PUBLIC: LicensePolicy = LicensePolicy {
+    id: "benchmark-public",
+    label: "Public codec benchmark (CC / research)",
+    spdx_or_status: "mixed-CC-benchmark",
+    summary: "Publicly published image-compression evaluation benchmarks (CID22, CLIC, GB82-SC, QOI-Web). Held-out evaluation only.",
+    terms_url: "https://github.com/imazen/codec-corpus",
+    redistribute_bytes: true,
+    commercial_training: false,
+    attribution_required: true,
+};
+
 const ALL_POLICIES: &[&LicensePolicy] = &[
     &UNSPLASH,
     &WIKIMEDIA,
@@ -204,6 +215,7 @@ const ALL_POLICIES: &[&LicensePolicy] = &[
     &IMAZEN26_PUBLIC_DOMAIN,
     &IMAZEN26_OWNED,
     &IMAZEN26_SCREENSHOTS,
+    &BENCHMARK_PUBLIC,
     &MIXED_RESEARCH,
 ];
 
@@ -224,6 +236,9 @@ const REGISTRY: &[Entry] = &[
             "imazen26-5000-",
             "imazen26-5200-",
             "imazen26-5300-",
+            "imazen26-15000-",
+            "imazen26-15200-",
+            "imazen26-15300-",
             "imazen26-office-documents",
             "imazen26-nasa",
             "imazen26-noaa",
@@ -238,6 +253,11 @@ const REGISTRY: &[Entry] = &[
             "imazen26-6000-",
             "imazen26-6600-",
             "imazen26-6800-",
+            "imazen26-13000-",
+            "imazen26-13300-",
+            "imazen26-16000-",
+            "imazen26-16600-",
+            "imazen26-16800-",
             "imazen26-illustration-scans",
             "imazen26-icons",
             "imazen26-loc",
@@ -254,17 +274,42 @@ const REGISTRY: &[Entry] = &[
             "imazen26-9000-",
             "imazen26-9094-",
             "imazen26-9226-",
+            "imazen26-11000-",
+            "imazen26-11200-",
+            "imazen26-11400-",
+            "imazen26-11600-",
+            "imazen26-17000-",
+            "imazen26-19000-",
             "imazen26-photo-own",
         ],
         policy: &IMAZEN26_OWNED,
     },
     Entry {
-        match_prefixes: &["imazen26-8000-", "imazen26-8100-", "imazen26-screen-ui"],
+        match_prefixes: &[
+            "imazen26-8000-",
+            "imazen26-8100-",
+            "imazen26-18000-",
+            "imazen26-18100-",
+            "imazen26-screen-ui",
+        ],
         policy: &IMAZEN26_SCREENSHOTS,
     },
     Entry {
-        match_prefixes: &["imazen26-2000-", "imazen26-2200-", "imazen26-2400-"],
+        match_prefixes: &[
+            "imazen26-2000-",
+            "imazen26-2200-",
+            "imazen26-2400-",
+            "imazen26-12000-",
+            "imazen26-12200-",
+            "imazen26-12400-",
+        ],
         policy: &UNSPLASH,
+    },
+    Entry {
+        match_prefixes: &[
+            "gb82-sc", "gb82_sc", "qoi-web", "qoi_web", "cid22", "clic2025",
+        ],
+        policy: &BENCHMARK_PUBLIC,
     },
     Entry {
         match_prefixes: &["unsplash"],

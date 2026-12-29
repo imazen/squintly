@@ -38,30 +38,36 @@ function escapeHtml(s: string): string {
 function studyRow(s: StudyProgress): string {
   const viable = s.responses >= s.min_viable_ratings;
   const p = pct(s.responses, viable ? s.ideal_ratings : s.min_viable_ratings);
+  const hdrPill = s.requires_hdr ? ' <span class="hdr-pill">HDR</span>' : '';
+  const plannedNote =
+    s.planned_pairs && s.planned_pairs > 0 ? ` · ${s.planned_pairs} pairs` : '';
   return `
     <div class="goal" data-study="${escapeHtml(s.id)}">
       <div class="goal-head">
-        <span class="goal-name">${escapeHtml(s.short_name)}</span>
+        <span class="goal-name">${escapeHtml(s.short_name)}${hdrPill}</span>
         <span class="goal-count muted">${s.responses.toLocaleString()} ratings · ${s.observers} ${
           s.observers === 1 ? 'reviewer' : 'reviewers'
-        }</span>
+        }${plannedNote}</span>
       </div>
       <div class="goal-bar"><div class="goal-fill${viable ? ' viable' : ''}" style="width:${p}%"></div></div>
-      <div class="goal-legend muted">
-        ${
-          viable
-            ? `past the usable threshold (${s.min_viable_ratings.toLocaleString()}) — ${p}% of the way to ${s.ideal_ratings.toLocaleString()}`
-            : `${s.min_viable_ratings.toLocaleString()} needed before this study says anything · ${(
-                s.min_viable_ratings - s.responses
-              ).toLocaleString()} to go`
-        }
+      <div class="goal-foot">
+        <div class="goal-legend muted">
+          ${
+            viable
+              ? `past the usable threshold (${s.min_viable_ratings.toLocaleString()}) — ${p}% of the way to ${s.ideal_ratings.toLocaleString()}`
+              : `${s.min_viable_ratings.toLocaleString()} needed before this study says anything · ${(
+                  s.min_viable_ratings - s.responses
+                ).toLocaleString()} to go`
+          }
+        </div>
+        <button class="goal-open" data-open-study="${escapeHtml(s.id)}">Open</button>
       </div>
     </div>`;
 }
 
 
 export interface LandingActions {
-  onStart: () => void;
+  onStart: (studyId?: string) => void;
   onSignIn: () => void;
   onSignOut: () => void;
   onCalibrate: () => void;
@@ -200,7 +206,15 @@ export async function renderLanding(root: HTMLElement, actions: LandingActions):
     }
   })();
 
-  root.querySelector<HTMLButtonElement>('#landing-start')!.addEventListener('click', actions.onStart);
+  root.querySelector<HTMLButtonElement>('#landing-start')!.addEventListener('click', () =>
+    actions.onStart(),
+  );
+  root.querySelectorAll<HTMLButtonElement>('.goal-open').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.openStudy;
+      if (id) actions.onStart(id);
+    });
+  });
   root.querySelector<HTMLButtonElement>('#landing-signin')?.addEventListener('click', actions.onSignIn);
   root.querySelector<HTMLButtonElement>('#landing-signout')?.addEventListener('click', actions.onSignOut);
   root.querySelector<HTMLButtonElement>('#landing-board')?.addEventListener('click', actions.onBoard);

@@ -202,6 +202,24 @@ const STRATA: &[(&str, ContentClass)] = &[
     ("9226-lilith-ai-products", ContentClass::Photo),
 ];
 
+/// External benchmark corpora used by held-out adjudication / RDO studies
+/// (kept separate from `STRATA` so the `imazen-26` drift guard stays exact).
+const EXTERNAL_CORPORA: &[(&str, ContentClass)] = &[
+    ("gb82-sc", ContentClass::NonPhoto),
+    ("gb82_sc", ContentClass::NonPhoto),
+    ("qoi-web", ContentClass::NonPhoto),
+    ("qoi_web", ContentClass::NonPhoto),
+    ("screenuitext", ContentClass::NonPhoto),
+    ("flatvectorart", ContentClass::NonPhoto),
+    ("hybrid", ContentClass::NonPhoto),
+    ("srgb_ui", ContentClass::NonPhoto),
+    ("srgb_vector", ContentClass::NonPhoto),
+    ("srgb_hybrid", ContentClass::NonPhoto),
+    ("cid22", ContentClass::Photo),
+    ("clic2025", ContentClass::Photo),
+    ("srgb_photo", ContentClass::Photo),
+];
+
 /// Classify a corpus/stratum string. `None` (a source with no corpus at all)
 /// is [`ContentClass::Unknown`], not a default.
 pub fn classify(corpus: Option<&str>) -> ContentClass {
@@ -211,6 +229,11 @@ pub fn classify(corpus: Option<&str>) -> ContentClass {
     let lower = corpus.to_ascii_lowercase();
     for (stratum, class) in STRATA {
         if lower.contains(stratum) {
+            return *class;
+        }
+    }
+    for (corpus_tag, class) in EXTERNAL_CORPORA {
+        if lower.contains(corpus_tag) {
             return *class;
         }
     }

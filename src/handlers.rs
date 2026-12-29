@@ -175,6 +175,15 @@ pub struct CreateSessionReq {
     /// set so we never serve a codec the observer can't natively render.
     pub supported_codecs: Option<Vec<String>>,
     pub codec_probe_cached: Option<bool>,
+    /// True only when the observer completed the pre-session HDR display
+    /// qualification gate (`web/src/hdr-gate.ts`). Required alongside
+    /// `dynamic_range_high == true` and P3/Rec.2020 gamut for HDR studies.
+    #[serde(default)]
+    pub hdr_qualified: Option<bool>,
+    /// JSON qualification receipt from the HDR gate (display capabilities,
+    /// checklist confirmation, viewport scale).
+    #[serde(default)]
+    pub hdr_qual_json: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -218,6 +227,30 @@ pub async fn create_session(
         })?,
         None => crate::studies::default_study(),
     };
+
+    // Hard display qualification gate for native HDR studies. Serving PQ16
+    // stimuli to an SDR browser measures the browser's tone mapper rather than
+    // encoder distortion (docs/HDR-FEASIBILITY.md, STUDY_READINESS_2026-09-15).
+    if study.requires_hdr {
+        let hdr_dr = req.dynamic_range_high.unwrap_or(false);
+        let wide_gamut = matches!(
+            req.color_gamut
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("p3" | "rec2020")
+        );
+        let qualified = req.hdr_qualified.unwrap_or(false);
+        if !hdr_dr || !wide_gamut || !qualified {
+            return Err(AppError::Forbidden(format!(
+                "study {:?} requires an HDR-qualified display (dynamic-range: high, \
+                 P3/Rec.2020 color gamut, and completed HDR qualification gate); \
+                 SDR devices cannot receive HDR trials",
+                study.id
+            )));
+        }
+    }
 
     sqlx::query(
         "INSERT OR IGNORE INTO observers (id, created_at, user_agent, age_bracket, vision_corrected) \
@@ -314,8 +347,9 @@ pub async fn create_session(
         "INSERT INTO sessions (id, observer_id, started_at, device_pixel_ratio, \
          screen_width_css, screen_height_css, color_gamut, dynamic_range_high, prefers_dark, \
          pointer_type, timezone, viewing_distance_cm, ambient_light, css_px_per_mm, notes, \
-         theme_slug, supported_codecs, codec_probe_cached, manifest_snapshot_id, study_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         theme_slug, supported_codecs, codec_probe_cached, manifest_snapshot_id, study_id, \
+         hdr_qualified, hdr_qual_json) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&session_id)
     .bind(&observer_id)
@@ -337,6 +371,8 @@ pub async fn create_session(
     .bind(req.codec_probe_cached.unwrap_or(false) as i64)
     .bind(manifest_snapshot_id.as_deref())
     .bind(study.id)
+    .bind(req.hdr_qualified.unwrap_or(false) as i64)
+    .bind(req.hdr_qual_json.as_deref())
     .execute(&state.pool)
     .await?;
 
@@ -425,6 +461,17 @@ pub struct TrialPayload {
     pub a: TrialEncoding,
     pub b: Option<TrialEncoding>,
     pub staircase_target: Option<String>,
+    /// Permitted integer magnification stops for this study (never below 1:1).
+    pub zoom_stops: &'static [u8],
+    /// Whether the observer must view Original in addition to A/B before answering.
+    pub require_ref_view: bool,
+    /// True when this trial belongs to an HDR-only qualified study.
+    pub requires_hdr: bool,
+    /// True when served from a pre-mined `study_pairs` manifest (enables
+    /// session-block fatigue progress polling via `/api/study-pairs/progress`).
+    pub is_manifest_study: bool,
+    pub study_pair_id: Option<String>,
+    pub study_pair_stratum: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -581,15 +628,17 @@ pub async fn next_trial(
     State(state): State<SharedState>,
     Query(q): Query<NextTrialQuery>,
 ) -> Result<Json<TrialPayload>, AppError> {
-    // Read the session's supported_codecs and filter the sampler accordingly.
-    let row: Option<(Option<String>, String)> =
-        sqlx::query_as("SELECT supported_codecs, study_id FROM sessions WHERE id = ?")
-            .bind(&q.session_id)
-            .fetch_optional(&state.pool)
-            .await?;
-    let (codecs_csv, study_id) = match row {
-        Some((c, s)) => (c, s),
-        None => (None, crate::studies::DEFAULT_STUDY_ID.to_string()),
+    // Read the session's supported_codecs, study_id, and HDR qualification.
+    let row: Option<(Option<String>, String, Option<i64>, i64)> = sqlx::query_as(
+        "SELECT supported_codecs, study_id, dynamic_range_high, hdr_qualified \
+         FROM sessions WHERE id = ?",
+    )
+    .bind(&q.session_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (codecs_csv, study_id, dynamic_range_high, hdr_qualified) = match row {
+        Some((c, s, dr, hq)) => (c, s, dr, hq),
+        None => (None, crate::studies::DEFAULT_STUDY_ID.to_string(), None, 0),
     };
     let allowed: Option<std::collections::HashSet<String>> =
         codecs_csv.map(|s| s.split(',').map(str::trim).map(str::to_lowercase).collect());
@@ -608,6 +657,15 @@ pub async fn next_trial(
             crate::studies::default_study()
         }
     };
+
+    // Defense-in-depth HDR gate: even if a session row predates or bypassed
+    // creation checks, SDR sessions can never receive an HDR trial.
+    if study.requires_hdr && (dynamic_range_high != Some(1) || hdr_qualified != 1) {
+        return Err(AppError::Forbidden(format!(
+            "session {} is not HDR-qualified for study {:?}",
+            q.session_id, study.id
+        )));
+    }
 
     let sampler = study.sampler;
 
@@ -846,6 +904,13 @@ pub async fn next_trial(
                 },
                 b: None,
                 staircase_target: staircase_target.map(str::to_string),
+                zoom_stops: study.zoom_stops,
+                require_ref_view: study.require_ref_view,
+                requires_hdr: study.requires_hdr,
+                is_manifest_study: study.sampler.pairing
+                    == crate::sampling::PairingRule::FromManifest,
+                study_pair_id: planned.as_ref().map(|r| r.pair_id.clone()),
+                study_pair_stratum: planned.as_ref().map(|r| r.stratum.clone()),
             }
         }
         TrialPlan::Pair {
@@ -926,6 +991,13 @@ pub async fn next_trial(
                     bytes: b.bytes,
                 }),
                 staircase_target: None,
+                zoom_stops: study.zoom_stops,
+                require_ref_view: study.require_ref_view,
+                requires_hdr: study.requires_hdr,
+                is_manifest_study: study.sampler.pairing
+                    == crate::sampling::PairingRule::FromManifest,
+                study_pair_id: planned.as_ref().map(|r| r.pair_id.clone()),
+                study_pair_stratum: planned.as_ref().map(|r| r.stratum.clone()),
             }
         }
     };
@@ -1335,10 +1407,47 @@ pub async fn proxy_encoding(
     Ok((StatusCode::OK, headers, Bytes::from(bytes)).into_response())
 }
 
-/// The studies an observer may join. Unlisted ones are omitted; they are still
-/// selectable by id for operator runs.
-pub async fn list_studies() -> Json<Vec<&'static crate::studies::Study>> {
-    Json(crate::studies::listed())
+#[derive(Debug, Deserialize, Default)]
+pub struct ListStudiesQuery {
+    /// When true, include `FromManifest` studies even before their `study_pairs`
+    /// rows are ingested. Off by default so visitors are never offered a study
+    /// that can only 409.
+    #[serde(default)]
+    pub include_empty: bool,
+}
+
+async fn active_listed_studies(
+    pool: &SqlitePool,
+    include_empty: bool,
+) -> Result<Vec<(&'static crate::studies::Study, i64)>, sqlx::Error> {
+    let counts: Vec<(String, i64)> =
+        sqlx::query_as("SELECT study_id, COUNT(*) FROM study_pairs GROUP BY study_id")
+            .fetch_all(pool)
+            .await?;
+    let by_study: std::collections::HashMap<String, i64> = counts.into_iter().collect();
+    let mut out = Vec::new();
+    for st in crate::studies::listed() {
+        let planned = by_study.get(st.id).copied().unwrap_or(0);
+        if st.sampler.pairing == crate::sampling::PairingRule::FromManifest
+            && planned == 0
+            && !include_empty
+        {
+            continue;
+        }
+        out.push((st, planned));
+    }
+    Ok(out)
+}
+
+/// The studies an observer may join. Unlisted ones — and manifest-backed
+/// studies whose pair list has not been ingested yet — are omitted so visitors
+/// are never offered a study that can only 409.
+pub async fn list_studies(
+    State(state): State<SharedState>,
+    Query(q): Query<ListStudiesQuery>,
+) -> Result<Json<Vec<&'static crate::studies::Study>>, AppError> {
+    let active = active_listed_studies(&state.pool, q.include_empty).await?;
+    Ok(Json(active.into_iter().map(|(s, _)| s).collect()))
 }
 
 #[derive(Debug, Serialize)]
@@ -1347,6 +1456,8 @@ pub struct StudyProgress {
     pub short_name: &'static str,
     pub label: &'static str,
     pub is_default: bool,
+    pub requires_hdr: bool,
+    pub planned_pairs: i64,
     /// Responses recorded against this study.
     pub responses: i64,
     pub min_viable_ratings: u32,
@@ -1365,7 +1476,7 @@ pub async fn study_progress(
     State(state): State<SharedState>,
 ) -> Result<Json<Vec<StudyProgress>>, AppError> {
     let mut out = Vec::new();
-    for st in crate::studies::listed() {
+    for (st, planned_pairs) in active_listed_studies(&state.pool, false).await? {
         let counts: (i64, i64) = sqlx::query_as(
             "SELECT COUNT(*), COUNT(DISTINCT s.observer_id) \
              FROM responses r \
@@ -1381,6 +1492,8 @@ pub async fn study_progress(
             short_name: st.short_name,
             label: st.label,
             is_default: st.is_default,
+            requires_hdr: st.requires_hdr,
+            planned_pairs,
             responses: counts.0,
             min_viable_ratings: st.min_viable_ratings,
             ideal_ratings: st.ideal_ratings,
@@ -1417,7 +1530,7 @@ fn schema_version(kind: ExportKind) -> u32 {
         // the pan/visible-area telemetry that the 1:1 display rule made
         // necessary. Appended rather than inserted so positional consumers
         // keep working; the bump is here so strict ones can refuse.
-        ExportKind::Responses => 10,
+        ExportKind::Responses => 11,
         ExportKind::Unified => 1,
     }
 }
@@ -1834,7 +1947,7 @@ pub async fn leaderboard(
                 Some((n, ok)) if n > 0 => Some(ok as f32 / n as f32),
                 _ => None,
             },
-            self_agreement: (comparable > 0).then(|| agree as f32 / comparable as f32),
+            self_agreement: (comparable > 0).then_some(agree as f32 / comparable as f32),
             repeat_pairs: comparable,
             // Dwell has been recorded since the first migration, so it spans
             // every response; swaps only exist on instrumented ones.
@@ -2751,63 +2864,6 @@ impl IntoResponse for AppError {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// New export columns must come with a schema bump, or a downstream
-    /// consumer has no way to tell a v1 file from a v2 one.
-    #[test]
-    fn responses_schema_version_reflects_the_appended_columns() {
-        assert_eq!(
-            schema_version(ExportKind::Responses),
-            10,
-            "v2 added study_id + pan/visible telemetry; v3 the participant exclusion \
-             disposition; v4 input_mode + keyboard_used + ui_ready_ms; v5 source_corpus + \
-             content_class; v6 per-view dwell, switch_count and repeat_of_trial_id; \
-             v7 response revisions; v8 cant_tell_hint_ms; v9 source_filename, which is what makes the \
-             canonical train/val/test split recomputable from an export; v10 \
-             process_nudges_seen, without which a mid-session nudge to compare \
-             more shifts switch_count and dwell_ms with nothing on the row \
-             saying so. Bump whenever columns change."
-        );
-        assert_eq!(schema_version(ExportKind::Pareto), 1, "pareto is unchanged");
-    }
-
-    #[test]
-    fn export_manifest_hashes_body_and_counts_rows() {
-        let body = "image_id\tsize\tconfig_name\n\
-                    img1\tS\tmozjpeg-q40\n\
-                    img2\tM\tzenwebp-q70\n\
-                    img3\tL\tzenjxl-d2\n";
-        let m = build_export_manifest(ExportKind::Pareto, body);
-        assert_eq!(m.kind, "pareto");
-        assert_eq!(m.schema_version, 1);
-        assert_eq!(m.row_count, 3); // header excluded
-        assert_eq!(m.body_bytes, body.len() as u64);
-        // sha256 of the body should be deterministic and 64 hex chars.
-        assert_eq!(m.sha256.len(), 64);
-        let again = build_export_manifest(ExportKind::Pareto, body);
-        assert_eq!(m.sha256, again.sha256, "sha256 should be deterministic");
-        // Different body → different hash.
-        let other = build_export_manifest(ExportKind::Pareto, "image_id\tsize\nimg1\tS\n");
-        assert_ne!(m.sha256, other.sha256);
-        assert_eq!(m.source_query, "src/export.rs::pareto_tsv");
-        assert_eq!(m.redistribution, "private — not for redistribution");
-    }
-
-    #[test]
-    fn export_manifest_handles_empty_body() {
-        // Header-only TSV (no data rows) should report row_count = 0.
-        let m = build_export_manifest(ExportKind::Responses, "trial_id\tsession_id\n");
-        assert_eq!(m.row_count, 0);
-
-        // Truly empty body → saturating_sub keeps row_count at 0.
-        let m2 = build_export_manifest(ExportKind::Responses, "");
-        assert_eq!(m2.row_count, 0);
-    }
-}
-
 /// How many answers back an observer may reach to correct one.
 ///
 /// Was 1 — strictly "the response you just gave". That window is too narrow for
@@ -2885,4 +2941,61 @@ pub async fn canonical_observer_id(
             .fetch_optional(pool)
             .await?;
     Ok(row.map(|(c,)| c).unwrap_or_else(|| observer_id.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// New export columns must come with a schema bump, or a downstream
+    /// consumer has no way to tell a v1 file from a v2 one.
+    #[test]
+    fn responses_schema_version_reflects_the_appended_columns() {
+        assert_eq!(
+            schema_version(ExportKind::Responses),
+            11,
+            "v2 added study_id + pan/visible telemetry; v3 the participant exclusion \
+             disposition; v4 input_mode + keyboard_used + ui_ready_ms; v5 source_corpus + \
+             content_class; v6 per-view dwell, switch_count and repeat_of_trial_id; \
+             v7 response revisions; v8 cant_tell_hint_ms; v9 source_filename, which is what makes the \
+             canonical train/val/test split recomputable from an export; v10 \
+             process_nudges_seen; v11 study_pair_id, study_pair_stratum, and hdr_qualified \
+             so manifest-backed conflict studies and HDR display qualification round-trip \
+             to Day-1 analysis. Bump whenever columns change."
+        );
+        assert_eq!(schema_version(ExportKind::Pareto), 1, "pareto is unchanged");
+    }
+
+    #[test]
+    fn export_manifest_hashes_body_and_counts_rows() {
+        let body = "image_id\tsize\tconfig_name\n\
+                    img1\tS\tmozjpeg-q40\n\
+                    img2\tM\tzenwebp-q70\n\
+                    img3\tL\tzenjxl-d2\n";
+        let m = build_export_manifest(ExportKind::Pareto, body);
+        assert_eq!(m.kind, "pareto");
+        assert_eq!(m.schema_version, 1);
+        assert_eq!(m.row_count, 3); // header excluded
+        assert_eq!(m.body_bytes, body.len() as u64);
+        // sha256 of the body should be deterministic and 64 hex chars.
+        assert_eq!(m.sha256.len(), 64);
+        let again = build_export_manifest(ExportKind::Pareto, body);
+        assert_eq!(m.sha256, again.sha256, "sha256 should be deterministic");
+        // Different body → different hash.
+        let other = build_export_manifest(ExportKind::Pareto, "image_id\tsize\nimg1\tS\n");
+        assert_ne!(m.sha256, other.sha256);
+        assert_eq!(m.source_query, "src/export.rs::pareto_tsv");
+        assert_eq!(m.redistribution, "private — not for redistribution");
+    }
+
+    #[test]
+    fn export_manifest_handles_empty_body() {
+        // Header-only TSV (no data rows) should report row_count = 0.
+        let m = build_export_manifest(ExportKind::Responses, "trial_id\tsession_id\n");
+        assert_eq!(m.row_count, 0);
+
+        // Truly empty body → saturating_sub keeps row_count at 0.
+        let m2 = build_export_manifest(ExportKind::Responses, "");
+        assert_eq!(m2.row_count, 0);
+    }
 }

@@ -58,7 +58,7 @@ def load_store(store: Path) -> tuple[list[dict], list[dict]]:
     meta = store / "meta"
     if not meta.is_dir():
         sys.exit(f"no meta/ under {store} — is this a SplitStore?")
-    for f in sorted(meta.glob("*.json")):
+    for f in sorted(meta.rglob("*.json")):
         obj = json.loads(f.read_text())
         if "source_hash" in obj:
             encodings.append(obj)

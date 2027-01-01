@@ -152,9 +152,12 @@ function renderStudyPicker(studies: Study[], chosen: Study | null): string {
         .map(
           (s) => `
         <button class="study-option${s.id === chosen?.id ? ' on' : ''}" data-study="${escapeAttr(s.id)}">
-          <span class="study-name">${escapeHtml(s.label)}</span>
+          <span class="study-name"><span class="goal-num">${escapeHtml(s.number)}</span> ${escapeHtml(s.label)}${
+            s.status === 'draft' ? ' <span class="status-pill status-draft">Draft</span>' : ''
+          }</span>
           <span class="study-summary muted">${escapeHtml(s.summary)}</span>
           <span class="study-style">${escapeHtml(s.trial_style)}</span>
+          <span class="goal-dates muted">Created ${escapeHtml(s.created_at)} · Updated ${escapeHtml(s.updated_at)}</span>
         </button>`,
         )
         .join('')}
@@ -412,7 +415,10 @@ async function boot(): Promise<void> {
   // for a returning observer, literally into the next trial — so the decision
   // to take part was made on the one screen with nothing on it to decide from.
   await renderLanding(root, {
-    onStart: () => go(RATE_PATH),
+    onStart: (studyId?: string) => {
+      if (studyId) saveStudyId(studyId);
+      go(RATE_PATH);
+    },
     onSignIn: () => openSignInModal(),
     onSignOut: async () => {
       await signOut();

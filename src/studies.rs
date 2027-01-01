@@ -47,15 +47,80 @@
 //! license registry is: they are part of the pre-registration, and a typo in an
 //! env var should not be able to invent one.
 
-use serde::Serialize;
+use std::cmp::Ordering;
+
+use serde::{Deserialize, Serialize};
 
 use crate::content_class::ContentFilter;
 use crate::sampling::{PairingRule, SamplerConfig};
+
+/// Operational lifecycle of a study.
+///
+/// - `draft`: staged on the live site, visible and playable **only** to admins,
+///   who can promote it to `live` or `archive` it.
+/// - `live`: publicly visible on the home page and open for participation;
+///   admins can `pause` or `archive` it.
+/// - `paused`: temporarily halted — blocks participation for everyone. Admins
+///   can resume (`live`) or `archive` it.
+/// - `archived`: closed — blocks participation for everyone and hidden from
+///   non-admins while preserving historical exports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudyStatus {
+    Draft,
+    Live,
+    Paused,
+    Archived,
+}
+
+impl StudyStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Live => "live",
+            Self::Paused => "paused",
+            Self::Archived => "archived",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "draft" => Some(Self::Draft),
+            "live" => Some(Self::Live),
+            "paused" => Some(Self::Paused),
+            "archived" => Some(Self::Archived),
+            _ => None,
+        }
+    }
+
+    /// Whether a caller may create a session, draw a trial, or record a
+    /// response against a study in this state.
+    pub fn allows_participation(self, is_admin: bool) -> bool {
+        match self {
+            Self::Live => true,
+            Self::Draft => is_admin,
+            Self::Paused | Self::Archived => false,
+        }
+    }
+
+    /// Allowed admin lifecycle transitions.
+    pub fn can_transition_to(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Draft, Self::Live | Self::Archived)
+                | (Self::Live, Self::Paused | Self::Archived)
+                | (Self::Paused, Self::Live | Self::Archived)
+                | (Self::Archived, Self::Draft)
+        )
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Study {
     /// Stable id. Stored on `sessions.study_id` and emitted in every export.
     pub id: &'static str,
+    /// Permanent unique two-digit display code (`"01"`, `"02"`, …).
+    pub number: &'static str,
     /// Shown in the picker.
     pub label: &'static str,
     /// Two words, for the corner of the trial screen.
@@ -70,8 +135,16 @@ pub struct Study {
     /// What the trial stream looks like, in plain words, so the picker can say
     /// so without the reader knowing what `p_single` is.
     pub trial_style: &'static str,
-    /// Hidden from the public picker. Still selectable by id — for operator or
-    /// single-observer runs that shouldn't be offered to drive-by visitors.
+    /// ISO date (`YYYY-MM-DD`) when this study was created. Used to sort the
+    /// home page most-recent-first.
+    pub created_at: &'static str,
+    /// ISO date (`YYYY-MM-DD`) when this study's definition was last updated.
+    /// Runtime status changes in `study_states` can advance this further.
+    pub updated_at: &'static str,
+    /// Compile-time default lifecycle status (overridable at runtime in
+    /// `study_states`).
+    pub default_status: StudyStatus,
+    /// Hidden from the public picker by default (`default_status != Live`).
     pub unlisted: bool,
     /// How many responses this study needs before its result means anything.
     ///
@@ -131,8 +204,12 @@ pub const DEFAULT_STUDY_ID: &str = "ssim2-nonphoto";
 pub const STUDIES: &[Study] = &[
     Study {
         id: "main",
+        number: "01",
         label: "Web image quality (main study)",
         short_name: "Web quality",
+        created_at: "2026-04-30",
+        updated_at: "2026-08-04",
+        default_status: StudyStatus::Live,
         min_viable_ratings: 600,
         ideal_ratings: 3000,
         is_default: false,
@@ -168,8 +245,12 @@ pub const STUDIES: &[Study] = &[
     },
     Study {
         id: "ssim2-nonphoto",
+        number: "02",
         label: "Non-photo oracle check (A/B, with photo control)",
         short_name: "Non-photo check",
+        created_at: "2026-07-27",
+        updated_at: "2026-08-04",
+        default_status: StudyStatus::Live,
         min_viable_ratings: 900,
         ideal_ratings: 4500,
         is_default: true,
@@ -218,8 +299,12 @@ pub const STUDIES: &[Study] = &[
     },
     Study {
         id: "ssim2-photo-control",
+        number: "04",
         label: "Photo control arm (A/B only)",
         short_name: "Photo control",
+        created_at: "2026-08-03",
+        updated_at: "2026-08-03",
+        default_status: StudyStatus::Archived,
         min_viable_ratings: 400,
         ideal_ratings: 2000,
         is_default: false,
@@ -228,7 +313,7 @@ pub const STUDIES: &[Study] = &[
         trial_style: "A/B comparisons only. No star ratings.",
         p_repeat: 0.08,
         exclusion_default: false,
-        // UNLISTED: superseded by interleaving.
+        // ARCHIVED: superseded by interleaving.
         //
         // Run as a separate study, this arm's data comes from different
         // sessions than the non-photo data it is meant to control for, so
@@ -236,9 +321,7 @@ pub const STUDIES: &[Study] = &[
         // a photographic minority instead, which is within-session and
         // within-observer by construction.
         //
-        // Kept selectable by id: a dedicated photographic run is still a
-        // legitimate thing to want, and retiring the id would break sessions
-        // that reference it.
+        // Kept in STUDIES so historical sessions and exports remain valid.
         unlisted: true,
         sampler: SamplerConfig {
             // IDENTICAL to `ssim2-nonphoto` in every respect except the content
@@ -254,8 +337,12 @@ pub const STUDIES: &[Study] = &[
     },
     Study {
         id: "zensim-adjudication",
+        number: "05",
         label: "Metric adjudication (pre-mined pairs, A/B only)",
         short_name: "Adjudication",
+        created_at: "2026-09-01",
+        updated_at: "2026-09-01",
+        default_status: StudyStatus::Draft,
         // The plan is the stimulus set, so these are the plan's own size, not
         // an aspiration: `min_viable` is the disagreement stratum alone (the
         // clause-deciding arm, s1_gmad: 2 candidates x 2 directions x 3
@@ -277,11 +364,8 @@ pub const STUDIES: &[Study] = &[
         // re-exposure to a measurement whose whole job is to be the
         // denominator of every claim.
         p_repeat: 0.0,
-        // UNLISTED: this is an operator-run, single-observer study against a
-        // stimulus list staged for one machine. A drive-by visitor picking it
-        // would consume planned rows from the registered sequence — the rows
-        // are keyed to an observer, so a stranger's answers would occupy the
-        // plan's early sequence and the intended observer would never see them.
+        // DRAFT: staged for admin preview until its pair list is reviewed and
+        // promoted.
         unlisted: true,
         // A single consistent observer has no peer distribution to be an
         // outlier against; the screens still run and are still recorded (see
@@ -307,8 +391,12 @@ pub const STUDIES: &[Study] = &[
     },
     Study {
         id: "zensr-dejpeg",
+        number: "03",
         label: "JPEG artifact removal (zensr)",
         short_name: "Artifact removal",
+        created_at: "2026-08-01",
+        updated_at: "2026-08-01",
+        default_status: StudyStatus::Draft,
         min_viable_ratings: 400,
         ideal_ratings: 2000,
         is_default: false,
@@ -321,13 +409,14 @@ pub const STUDIES: &[Study] = &[
         // other forced-choice study: with few peers per stimulus the reference
         // distribution the screens need is noise (zenpapers ch3-5 §4.6).
         exclusion_default: false,
-        // UNLISTED UNTIL THE CORPUS HAS RESTORATIONS.
+        // DRAFT UNTIL THE CORPUS HAS RESTORATIONS.
         //
         // `RestorationVsBaseline` needs encodings whose codec starts with
         // `zensr-`, produced by running `zensr-zenjpeg::restore_jpeg` over the
         // corpus's JPEG rungs. None exist yet — the dejpeg weights are not in
         // the zensr tree, on /mnt/v, or in any R2 bucket (checked 2026-08-01).
-        // Listing it now would put visitors on a study that can only 409.
+        // Keeping it in draft ensures visitors are never offered a study that
+        // can only 409.
         unlisted: true,
         sampler: SamplerConfig {
             p_single: 0.0,
@@ -360,9 +449,33 @@ pub fn by_id(id: &str) -> Option<&'static Study> {
     STUDIES.iter().find(|s| s.id == id)
 }
 
-/// Studies offered in the picker.
+/// Ordering helper: most recently created first, tie-breaking by `number`
+/// descending. ISO `YYYY-MM-DD` dates and zero-padded numbers sort
+/// lexicographically.
+pub fn cmp_newest_first(
+    a_created: &str,
+    a_number: &str,
+    b_created: &str,
+    b_number: &str,
+) -> Ordering {
+    b_created
+        .cmp(a_created)
+        .then_with(|| b_number.cmp(a_number))
+}
+
+/// Sort a slice of study references by most recently created first.
+pub fn sort_studies_newest_first(items: &mut [&'static Study]) {
+    items.sort_by(|a, b| cmp_newest_first(a.created_at, a.number, b.created_at, b.number));
+}
+
+/// Studies offered in the public picker by default, sorted newest created first.
 pub fn listed() -> Vec<&'static Study> {
-    STUDIES.iter().filter(|s| !s.unlisted).collect()
+    let mut out: Vec<&'static Study> = STUDIES
+        .iter()
+        .filter(|s| s.default_status == StudyStatus::Live)
+        .collect();
+    sort_studies_newest_first(&mut out);
+    out
 }
 
 /// Resolve the deployment's default study.
@@ -667,5 +780,89 @@ mod target_tests {
         let pairwise = by_id("ssim2-nonphoto").expect("study exists");
         let mixed = by_id("main").expect("study exists");
         assert!(pairwise.min_viable_ratings > mixed.min_viable_ratings);
+    }
+
+    /// Every study carries a unique zero-padded two-digit number (`"01"`, …)
+    /// and valid ISO `created_at` <= `updated_at` dates, with `unlisted` kept
+    /// in sync with `default_status != Live`.
+    #[test]
+    fn numbers_dates_and_lifecycle_defaults_are_valid() {
+        let mut nums: Vec<&str> = Vec::new();
+        for s in STUDIES {
+            assert!(
+                s.number.len() == 2 && s.number.bytes().all(|b| b.is_ascii_digit()),
+                "{}: number {:?} must be two ASCII digits like \"01\"",
+                s.id,
+                s.number
+            );
+            nums.push(s.number);
+            let created = chrono::NaiveDate::parse_from_str(s.created_at, "%Y-%m-%d")
+                .unwrap_or_else(|e| panic!("{}: invalid created_at {:?}: {e}", s.id, s.created_at));
+            let updated = chrono::NaiveDate::parse_from_str(s.updated_at, "%Y-%m-%d")
+                .unwrap_or_else(|e| panic!("{}: invalid updated_at {:?}: {e}", s.id, s.updated_at));
+            assert!(
+                updated >= created,
+                "{}: updated_at ({}) precedes created_at ({})",
+                s.id,
+                s.updated_at,
+                s.created_at
+            );
+            assert_eq!(
+                s.unlisted,
+                s.default_status != StudyStatus::Live,
+                "{}: unlisted flag disagrees with default_status {:?}",
+                s.id,
+                s.default_status
+            );
+        }
+        nums.sort_unstable();
+        let before = nums.len();
+        nums.dedup();
+        assert_eq!(before, nums.len(), "duplicate study number");
+    }
+
+    #[test]
+    fn listed_studies_are_sorted_most_recent_created_first() {
+        let items = listed();
+        for pair in items.windows(2) {
+            assert!(
+                cmp_newest_first(
+                    pair[0].created_at,
+                    pair[0].number,
+                    pair[1].created_at,
+                    pair[1].number
+                ) != Ordering::Greater,
+                "expected newest-first order, got {} ({}) before {} ({})",
+                pair[0].id,
+                pair[0].created_at,
+                pair[1].id,
+                pair[1].created_at
+            );
+        }
+        assert_eq!(items[0].id, "ssim2-nonphoto");
+        assert_eq!(items[1].id, "main");
+    }
+
+    #[test]
+    fn lifecycle_participation_and_transitions_match_policy() {
+        assert!(StudyStatus::Live.allows_participation(false));
+        assert!(StudyStatus::Live.allows_participation(true));
+        assert!(!StudyStatus::Draft.allows_participation(false));
+        assert!(StudyStatus::Draft.allows_participation(true));
+        assert!(!StudyStatus::Paused.allows_participation(false));
+        assert!(!StudyStatus::Paused.allows_participation(true));
+        assert!(!StudyStatus::Archived.allows_participation(false));
+        assert!(!StudyStatus::Archived.allows_participation(true));
+
+        assert!(StudyStatus::Draft.can_transition_to(StudyStatus::Live));
+        assert!(StudyStatus::Draft.can_transition_to(StudyStatus::Archived));
+        assert!(!StudyStatus::Draft.can_transition_to(StudyStatus::Paused));
+        assert!(StudyStatus::Live.can_transition_to(StudyStatus::Paused));
+        assert!(StudyStatus::Live.can_transition_to(StudyStatus::Archived));
+        assert!(!StudyStatus::Live.can_transition_to(StudyStatus::Draft));
+        assert!(StudyStatus::Paused.can_transition_to(StudyStatus::Live));
+        assert!(StudyStatus::Paused.can_transition_to(StudyStatus::Archived));
+        assert!(StudyStatus::Archived.can_transition_to(StudyStatus::Draft));
+        assert!(!StudyStatus::Archived.can_transition_to(StudyStatus::Live));
     }
 }

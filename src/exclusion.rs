@@ -201,7 +201,7 @@ fn pearson(x: &[f64], y: &[f64]) -> Option<f64> {
         dy += (b - my).powi(2);
     }
     let denom = (dx * dy).sqrt();
-    (denom > 1e-12).then(|| num / denom)
+    (denom > 1e-12).then_some(num / denom)
 }
 
 /// BT.500 β₂ = m₄ / m₂², the kurtosis of one subject's own score distribution.
@@ -217,7 +217,7 @@ pub fn beta2(scores: &[f64]) -> Option<f64> {
     let n = scores.len() as f64;
     let m2 = scores.iter().map(|x| (x - m).powi(2)).sum::<f64>() / n;
     let m4 = scores.iter().map(|x| (x - m).powi(4)).sum::<f64>() / n;
-    (m2 > 1e-12).then(|| m4 / (m2 * m2))
+    (m2 > 1e-12).then_some(m4 / (m2 * m2))
 }
 
 /// §4.2.1: `2σ` when the score distribution is approximately normal
@@ -264,7 +264,7 @@ pub fn screen_observer(policy: &ExclusionPolicy, ratings: &[RatingWithPeers]) ->
     }
 
     let n_comparable = comparable.len();
-    let outlier_rate = (n_comparable > 0).then(|| outliers as f64 / n_comparable as f64);
+    let outlier_rate = (n_comparable > 0).then_some(outliers as f64 / n_comparable as f64);
     let r_s = pearson(&mine, &theirs);
 
     let mut screen = ObserverScreen {

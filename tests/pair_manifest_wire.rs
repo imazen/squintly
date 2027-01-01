@@ -101,6 +101,16 @@ impl Harness {
         squintly::pair_manifest::ingest(&pool, STUDY, &rows)
             .await
             .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let study = squintly::studies::by_id(STUDY).expect("study exists");
+        squintly::study_state::set_status(
+            &pool,
+            study,
+            squintly::studies::StudyStatus::Live,
+            "test-harness",
+            Some("promote for wire test"),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
         let state = Arc::new(AppState {
             pool: pool.clone(),

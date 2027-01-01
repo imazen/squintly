@@ -70,6 +70,15 @@ async fn squintly_server() -> Result<SocketAddr> {
         .route("/auth/verify", get(handlers::auth_verify))
         .route("/auth/whoami", get(handlers::auth_whoami))
         .route("/auth/signout", post(handlers::auth_signout))
+        .route("/session", post(handlers::create_session))
+        .route("/trial/next", get(handlers::next_trial))
+        .route("/trial/{id}/response", post(handlers::record_response))
+        .route("/studies", get(handlers::list_studies))
+        .route("/studies/progress", get(handlers::study_progress))
+        .route(
+            "/admin/studies/{id}/status",
+            post(handlers::set_study_status),
+        )
         .route(
             "/curator/backfill-dims",
             post(squintly::curator::backfill_dims),
@@ -238,6 +247,219 @@ async fn sign_in_is_open_rate_limited_and_only_grants_admin_to_the_roster() -> R
         .json()
         .await?;
     assert_eq!(who["is_admin"], true, "the roster address must be admin");
+
+    // --- study lifecycle: numbers, dates, newest-first, draft/pause/archive ---
+    let session_body = |study_id: Option<&str>| {
+        json!({
+            "observer_id": null,
+            "user_agent": "test",
+            "device_pixel_ratio": 2.0,
+            "screen_width_css": 390,
+            "screen_height_css": 844,
+            "color_gamut": "srgb",
+            "dynamic_range_high": false,
+            "prefers_dark": true,
+            "pointer_type": "coarse",
+            "timezone": "UTC",
+            "viewing_distance_cm": null,
+            "ambient_light": "room",
+            "css_px_per_mm": null,
+            "local_date": "2027-01-01",
+            "supported_codecs": ["jpeg", "webp"],
+            "study_id": study_id,
+        })
+    };
+
+    // Non-admin sees only live studies, newest-created first (02 before 01), never drafts/archived.
+    let guest_prog: Vec<serde_json::Value> = client
+        .get(format!("http://{addr}/api/studies/progress"))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let guest_ids: Vec<&str> = guest_prog
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(guest_ids, vec!["ssim2-nonphoto", "main"]);
+    assert_eq!(guest_prog[0]["number"], "02");
+    assert_eq!(guest_prog[1]["number"], "01");
+    assert_eq!(guest_prog[0]["created_at"], "2026-07-27");
+    assert_eq!(guest_prog[1]["created_at"], "2026-04-30");
+
+    // Non-admin cannot join a draft study (403) or change study status (403).
+    let r = client
+        .post(format!("http://{addr}/api/session"))
+        .json(&session_body(Some("zensim-adjudication")))
+        .send()
+        .await?;
+    assert_eq!(r.status().as_u16(), 403, "draft must reject non-admin");
+    let r = client
+        .post(format!("http://{addr}/api/admin/studies/main/status"))
+        .json(&json!({"status": "paused"}))
+        .send()
+        .await?;
+    assert_eq!(
+        r.status().as_u16(),
+        403,
+        "non-admin must not change study status"
+    );
+
+    // Admin sees drafts and archived studies too, sorted newest-created first.
+    let admin_prog: Vec<serde_json::Value> = admin
+        .get(format!("http://{addr}/api/studies/progress"))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let admin_ids: Vec<&str> = admin_prog
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        admin_ids,
+        vec![
+            "zensim-adjudication",
+            "ssim2-photo-control",
+            "zensr-dejpeg",
+            "ssim2-nonphoto",
+            "main",
+        ]
+    );
+    assert_eq!(admin_prog[0]["status"], "draft");
+
+    // Admin CAN stage/preview a draft session on the live site.
+    let r = admin
+        .post(format!("http://{addr}/api/session"))
+        .json(&session_body(Some("zensim-adjudication")))
+        .send()
+        .await?;
+    assert_eq!(
+        r.status().as_u16(),
+        200,
+        "admin must be able to preview a draft"
+    );
+
+    // Promoting a FromManifest draft with 0 pairs is refused (409).
+    let r = admin
+        .post(format!(
+            "http://{addr}/api/admin/studies/zensim-adjudication/status"
+        ))
+        .json(&json!({"status": "live"}))
+        .send()
+        .await?;
+    assert_eq!(
+        r.status().as_u16(),
+        409,
+        "empty manifest draft must not promote to live"
+    );
+
+    // Admin can archive a draft, and archived blocks even admin participation (409).
+    let r = admin
+        .post(format!(
+            "http://{addr}/api/admin/studies/zensim-adjudication/status"
+        ))
+        .json(&json!({"status": "archived"}))
+        .send()
+        .await?;
+    assert_eq!(r.status().as_u16(), 200);
+    let r = admin
+        .post(format!("http://{addr}/api/session"))
+        .json(&session_body(Some("zensim-adjudication")))
+        .send()
+        .await?;
+    assert_eq!(
+        r.status().as_u16(),
+        409,
+        "archived study must block participation even for admin"
+    );
+
+    // Pause a live study (`ssim2-nonphoto`): blocks participation for everyone
+    // (including already-open sessions on /trial/next).
+    let live_sess: serde_json::Value = client
+        .post(format!("http://{addr}/api/session"))
+        .json(&session_body(Some("ssim2-nonphoto")))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let live_sess_id = live_sess["session_id"].as_str().unwrap();
+
+    let r = admin
+        .post(format!(
+            "http://{addr}/api/admin/studies/ssim2-nonphoto/status"
+        ))
+        .json(&json!({"status": "paused"}))
+        .send()
+        .await?;
+    assert_eq!(r.status().as_u16(), 200);
+    let paused_body: serde_json::Value = r.json().await?;
+    assert_eq!(paused_body["status"], "paused");
+
+    // Both guest and admin get 409 on new session and next trial while paused.
+    for c in [&client, &admin] {
+        let r = c
+            .post(format!("http://{addr}/api/session"))
+            .json(&session_body(Some("ssim2-nonphoto")))
+            .send()
+            .await?;
+        assert_eq!(r.status().as_u16(), 409, "paused study must block sessions");
+        let r = c
+            .get(format!(
+                "http://{addr}/api/trial/next?session_id={live_sess_id}"
+            ))
+            .send()
+            .await?;
+        assert_eq!(
+            r.status().as_u16(),
+            409,
+            "paused study must block next_trial on open sessions"
+        );
+    }
+
+    // Default session creation falls back to remaining live study (`main`).
+    let fallback: serde_json::Value = client
+        .post(format!("http://{addr}/api/session"))
+        .json(&session_body(None))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(fallback["study_id"], "main");
+
+    // Archiving the last live study blocks default sessions too (409).
+    let r = admin
+        .post(format!("http://{addr}/api/admin/studies/main/status"))
+        .json(&json!({"status": "archived"}))
+        .send()
+        .await?;
+    assert_eq!(r.status().as_u16(), 200);
+    let r = client
+        .post(format!("http://{addr}/api/session"))
+        .json(&session_body(None))
+        .send()
+        .await?;
+    assert_eq!(
+        r.status().as_u16(),
+        409,
+        "no live studies must reject default sessions"
+    );
+
+    // Resuming `ssim2-nonphoto` re-enables it.
+    let r = admin
+        .post(format!(
+            "http://{addr}/api/admin/studies/ssim2-nonphoto/status"
+        ))
+        .json(&json!({"status": "live"}))
+        .send()
+        .await?;
+    assert_eq!(r.status().as_u16(), 200);
+    let r = client
+        .post(format!("http://{addr}/api/session"))
+        .json(&session_body(Some("ssim2-nonphoto")))
+        .send()
+        .await?;
+    assert_eq!(r.status().as_u16(), 200);
 
     // Signing out revokes it — a stale cookie must stop working.
     admin

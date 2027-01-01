@@ -247,7 +247,7 @@ pub async fn compute(pool: &SqlitePool, study_id: &str) -> anyhow::Result<Dispos
         repeat_pairs,
         agreed,
         ceiling: (repeat_pairs >= MIN_REPEATS_FOR_CEILING)
-            .then(|| agreed as f64 / repeat_pairs as f64),
+            .then_some(agreed as f64 / repeat_pairs as f64),
     };
 
     // Metric scores for every encoding this study has served.
@@ -315,7 +315,7 @@ pub async fn compute(pool: &SqlitePool, study_id: &str) -> anyhow::Result<Dispos
             }
         }
 
-        let rho = (n >= MIN_PAIRS_FOR_RHO).then(|| hit as f64 / n as f64);
+        let rho = (n >= MIN_PAIRS_FOR_RHO).then_some(hit as f64 / n as f64);
         metrics_out.push(MetricAgreement {
             metric,
             direction: dir.as_str(),
@@ -347,7 +347,7 @@ pub async fn compute(pool: &SqlitePool, study_id: &str) -> anyhow::Result<Dispos
         min_viable_ratings: study.min_viable_ratings,
         ideal_ratings: study.ideal_ratings,
         ceiling,
-        golden_pass_rate: (golden_total > 0).then(|| golden_passed as f64 / golden_total as f64),
+        golden_pass_rate: (golden_total > 0).then_some(golden_passed as f64 / golden_total as f64),
         golden_trials: golden_total,
         metrics: metrics_out,
         unusable,

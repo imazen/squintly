@@ -12,7 +12,15 @@
 // as a signed-in one's. Signing in buys one thing (carrying your observer id to
 // another device) and it says so.
 
-import { listLeaderboard, studyProgress, whoami, type LeaderboardRow, type StudyProgress } from './api';
+import {
+  listLeaderboard,
+  setStudyStatus,
+  studyProgress,
+  whoami,
+  type LeaderboardRow,
+  type StudyProgress,
+  type StudyStatus,
+} from './api';
 import { detectCodecs, jxlAdvice } from './codec-probe';
 import { getObserverId } from './conditions';
 
@@ -29,39 +37,82 @@ function escapeHtml(s: string): string {
   );
 }
 
+function statusPill(status: StudyStatus): string {
+  if (status === 'live') return '';
+  const labels: Record<Exclude<StudyStatus, 'live'>, string> = {
+    draft: 'Draft',
+    paused: 'Paused',
+    archived: 'Archived',
+  };
+  return ` <span class="status-pill status-${status}">${labels[status]}</span>`;
+}
+
+function adminButtons(s: StudyProgress): string {
+  switch (s.status) {
+    case 'draft':
+      return `<button class="goal-action secondary" data-study-id="${escapeHtml(s.id)}" data-next-status="live">Promote</button>
+              <button class="goal-action" data-study-id="${escapeHtml(s.id)}" data-next-status="archived">Archive</button>`;
+    case 'live':
+      return `<button class="goal-action" data-study-id="${escapeHtml(s.id)}" data-next-status="paused">Pause</button>
+              <button class="goal-action" data-study-id="${escapeHtml(s.id)}" data-next-status="archived">Archive</button>`;
+    case 'paused':
+      return `<button class="goal-action secondary" data-study-id="${escapeHtml(s.id)}" data-next-status="live">Resume</button>
+              <button class="goal-action" data-study-id="${escapeHtml(s.id)}" data-next-status="archived">Archive</button>`;
+    case 'archived':
+      return `<button class="goal-action" data-study-id="${escapeHtml(s.id)}" data-next-status="draft">Restore to draft</button>`;
+  }
+}
+
 /// A study's progress toward the two numbers it pre-registered.
 ///
 /// Two bars, not one: "usable" and "done" are different thresholds and a single
 /// bar to an unlabelled target cannot say which one it is filling. Below the
 /// minimum the number is honest about being unusable rather than showing a
 /// cheerful sliver.
-function studyRow(s: StudyProgress): string {
+function studyRow(s: StudyProgress, isAdmin: boolean): string {
   const viable = s.responses >= s.min_viable_ratings;
   const p = pct(s.responses, viable ? s.ideal_ratings : s.min_viable_ratings);
+  const plannedNote = s.planned_pairs > 0 ? ` · ${s.planned_pairs} pairs` : '';
+  const openBtn =
+    s.status === 'live'
+      ? `<button class="goal-open" data-open-study="${escapeHtml(s.id)}">Open</button>`
+      : s.status === 'draft' && isAdmin
+        ? `<button class="goal-open" data-open-study="${escapeHtml(s.id)}">Preview</button>`
+        : '';
+  const legendText =
+    s.status === 'paused'
+      ? 'Paused — participation temporarily closed'
+      : s.status === 'archived'
+        ? 'Archived — participation closed'
+        : viable
+          ? `past the usable threshold (${s.min_viable_ratings.toLocaleString()}) — ${p}% of the way to ${s.ideal_ratings.toLocaleString()}`
+          : `${s.min_viable_ratings.toLocaleString()} needed before this study says anything · ${(
+              s.min_viable_ratings - s.responses
+            ).toLocaleString()} to go`;
+  const controls = isAdmin ? `${openBtn}${adminButtons(s)}` : openBtn;
   return `
-    <div class="goal" data-study="${escapeHtml(s.id)}">
+    <div class="goal goal-${s.status}" data-study="${escapeHtml(s.id)}" data-status="${s.status}">
       <div class="goal-head">
-        <span class="goal-name">${escapeHtml(s.short_name)}</span>
+        <span class="goal-title">
+          <span class="goal-num">${escapeHtml(s.number)}</span>
+          <span class="goal-name">${escapeHtml(s.short_name)}</span>${statusPill(s.status)}
+        </span>
         <span class="goal-count muted">${s.responses.toLocaleString()} ratings · ${s.observers} ${
           s.observers === 1 ? 'reviewer' : 'reviewers'
-        }</span>
+        }${plannedNote}</span>
       </div>
+      <div class="goal-dates muted">Created ${escapeHtml(s.created_at)} · Updated ${escapeHtml(s.updated_at)}</div>
       <div class="goal-bar"><div class="goal-fill${viable ? ' viable' : ''}" style="width:${p}%"></div></div>
-      <div class="goal-legend muted">
-        ${
-          viable
-            ? `past the usable threshold (${s.min_viable_ratings.toLocaleString()}) — ${p}% of the way to ${s.ideal_ratings.toLocaleString()}`
-            : `${s.min_viable_ratings.toLocaleString()} needed before this study says anything · ${(
-                s.min_viable_ratings - s.responses
-              ).toLocaleString()} to go`
-        }
+      <div class="goal-foot">
+        <div class="goal-legend muted">${legendText}</div>
+        ${controls ? `<div class="goal-actions">${controls}</div>` : ''}
       </div>
     </div>`;
 }
 
 
 export interface LandingActions {
-  onStart: () => void;
+  onStart: (studyId?: string) => void;
   onSignIn: () => void;
   onSignOut: () => void;
   onCalibrate: () => void;
@@ -89,6 +140,9 @@ export async function renderLanding(root: HTMLElement, actions: LandingActions):
   // Your own row is pulled to the top of the shown slice as well as marked —
   // a board you cannot find yourself on is a scoreboard for other people.
   const mine = board.find((r) => r.is_you);
+  const activeGoals = goals.filter((g) => g.status !== 'archived');
+  const archivedGoals = goals.filter((g) => g.status === 'archived');
+  const hasLiveStudy = goals.some((g) => g.status === 'live');
 
   root.innerHTML = `
     <div class="screen landing" data-screen="landing">
@@ -104,8 +158,12 @@ export async function renderLanding(root: HTMLElement, actions: LandingActions):
 
       <div class="landing-cta">
         <div class="cta-row">
-          <button id="landing-start" class="primary big">${
-            me.signed_in ? 'Continue rating' : 'Start rating as a guest'
+          <button id="landing-start" class="primary big"${hasLiveStudy || me.is_admin ? '' : ' disabled'}>${
+            !hasLiveStudy && !me.is_admin
+              ? 'Studies paused'
+              : me.signed_in
+                ? 'Continue rating'
+                : 'Start rating as a guest'
           }</button>
           ${
             me.signed_in
@@ -125,11 +183,22 @@ export async function renderLanding(root: HTMLElement, actions: LandingActions):
 
       <section class="landing-panel">
         <h2>What the study still needs</h2>
+        <div id="landing-status-error" class="goal-error" role="alert"></div>
         <div id="landing-goals">${
-          goals.length
-            ? goals.map(studyRow).join('')
-            : '<p class="muted">Study progress is unavailable right now.</p>'
+          activeGoals.length
+            ? activeGoals.map((g) => studyRow(g, me.is_admin)).join('')
+            : '<p class="muted">No active studies right now.</p>'
         }</div>
+        ${
+          me.is_admin && archivedGoals.length
+            ? `<details class="archived-studies">
+                 <summary class="muted">Archived studies (${archivedGoals.length})</summary>
+                 <div class="archived-studies-list">${archivedGoals
+                   .map((g) => studyRow(g, true))
+                   .join('')}</div>
+               </details>`
+            : ''
+        }
       </section>
 
       <section class="landing-panel">
@@ -200,7 +269,32 @@ export async function renderLanding(root: HTMLElement, actions: LandingActions):
     }
   })();
 
-  root.querySelector<HTMLButtonElement>('#landing-start')!.addEventListener('click', actions.onStart);
+  root.querySelector<HTMLButtonElement>('#landing-start')!.addEventListener('click', () =>
+    actions.onStart(),
+  );
+  root.querySelectorAll<HTMLButtonElement>('.goal-open').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.openStudy;
+      if (id) actions.onStart(id);
+    });
+  });
+  root.querySelectorAll<HTMLButtonElement>('.goal-action').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const studyId = btn.dataset.studyId;
+      const nextStatus = btn.dataset.nextStatus as StudyStatus | undefined;
+      if (!studyId || !nextStatus) return;
+      const errBox = root.querySelector<HTMLElement>('#landing-status-error');
+      if (errBox) errBox.textContent = '';
+      btn.disabled = true;
+      try {
+        await setStudyStatus(studyId, nextStatus);
+        await renderLanding(root, actions);
+      } catch (e) {
+        btn.disabled = false;
+        if (errBox) errBox.textContent = (e as Error).message;
+      }
+    });
+  });
   root.querySelector<HTMLButtonElement>('#landing-signin')?.addEventListener('click', actions.onSignIn);
   root.querySelector<HTMLButtonElement>('#landing-signout')?.addEventListener('click', actions.onSignOut);
   root.querySelector<HTMLButtonElement>('#landing-board')?.addEventListener('click', actions.onBoard);

@@ -331,6 +331,10 @@ async fn main() -> Result<()> {
         .route("/stats", get(handlers::stats))
         .route("/studies", get(handlers::list_studies))
         .route("/studies/progress", get(handlers::study_progress))
+        .route(
+            "/admin/studies/{id}/status",
+            post(handlers::set_study_status),
+        )
         .route("/leaderboard", get(handlers::leaderboard))
         .route("/manifest/refresh", post(handlers::refresh_manifest))
         // Curator mode (corpus development).

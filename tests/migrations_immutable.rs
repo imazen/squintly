@@ -132,6 +132,10 @@ fn expected() -> BTreeMap<&'static str, &'static str> {
             "0027_study_pairs.sql",
             "08c06d2cb8379e9433395e06171d6038137c1db15de7975d4c9dc8c7281c90f2",
         ),
+        (
+            "0028_study_lifecycle.sql",
+            "27709a7074ace312a65d81d854b527dbf3cdce46a70ba4b6e2a04bdae3d77def",
+        ),
     ])
 }
 

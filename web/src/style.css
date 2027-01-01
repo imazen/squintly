@@ -1671,10 +1671,23 @@ button.linkish:hover { color: var(--fg); }
 .landing-panel h2 { font-size: 0.95rem; margin: 0 0 8px; }
 
 /* Two thresholds, so the bar has to say which one it is filling. */
-.goal { margin-bottom: 14px; }
-.goal-head { display: flex; justify-content: space-between; gap: 10px; font-size: 0.85rem; }
+.goal { margin-bottom: 16px; }
+.goal-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 0.85rem; flex-wrap: wrap; }
+.goal-title { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.goal-num {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0 5px;
+  line-height: 1.35;
+}
 .goal-name { font-weight: 600; }
 .goal-count { white-space: nowrap; }
+.goal-dates { font-size: 0.82rem; color: var(--muted); line-height: 1.35; margin-top: 2px; }
 .goal-bar {
   height: 7px;
   border-radius: 999px;
@@ -1687,7 +1700,48 @@ button.linkish:hover { color: var(--fg); }
 /* Green only once the study is past the point where its result means anything;
    below that a cheerful bar would be claiming progress it does not have. */
 .goal-fill.viable { background: var(--good); }
+.goal-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 .goal-legend { font-size: 0.72rem; }
+.goal-actions { display: inline-flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.goal-open,
+.goal-action,
+.admin-study-action {
+  padding: 4px 10px;
+  min-height: 30px;
+  font-size: 0.82rem;
+}
+.goal-error {
+  color: var(--bad, #ff6b6b);
+  font-size: 0.88rem;
+  margin-bottom: 8px;
+}
+.goal-error:empty { display: none; }
+.goal-paused { opacity: 0.82; }
+.goal-archived { opacity: 0.72; }
+.status-pill {
+  display: inline-block;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-radius: 999px;
+  padding: 0 7px;
+  line-height: 1.35;
+  border: 1px solid var(--border);
+}
+.status-draft { color: var(--accent); border-color: var(--accent); }
+.status-live { color: var(--good); border-color: var(--good); }
+.status-paused { color: var(--warn); border-color: var(--warn); }
+.status-archived { color: var(--muted); border-color: var(--border); }
+.archived-studies { margin-top: 12px; }
+.archived-studies > summary { cursor: pointer; font-size: 0.88rem; }
+.archived-studies-list { margin-top: 10px; }
 
 .landing-board { margin-top: 4px; }
 .board tr.me { background: rgba(74, 209, 255, 0.10); }

@@ -182,6 +182,17 @@ pub const IMAZEN26_SCREENSHOTS: LicensePolicy = LicensePolicy {
     attribution_required: true,
 };
 
+pub const E271_RESEARCH_EVAL: LicensePolicy = LicensePolicy {
+    id: "e271-research-eval",
+    label: "RDO Conflict Eval (mixed research)",
+    spdx_or_status: "research-fair-use",
+    summary: "Curated 512px RDO conflict crops from CLIC2025, GB82, QOI-benchmark and imazen-26 for metric evaluation. Research use only.",
+    terms_url: "https://github.com/imazen/squintly/blob/main/CLAUDE.md",
+    redistribute_bytes: false,
+    commercial_training: false,
+    attribution_required: true,
+};
+
 pub const MIXED_RESEARCH: LicensePolicy = LicensePolicy {
     id: "mixed-research",
     label: "Mixed (research only)",
@@ -204,6 +215,7 @@ const ALL_POLICIES: &[&LicensePolicy] = &[
     &IMAZEN26_PUBLIC_DOMAIN,
     &IMAZEN26_OWNED,
     &IMAZEN26_SCREENSHOTS,
+    &E271_RESEARCH_EVAL,
     &MIXED_RESEARCH,
 ];
 
@@ -285,6 +297,10 @@ const REGISTRY: &[Entry] = &[
     Entry {
         match_prefixes: &["github-issues", "repro-images"],
         policy: &GITHUB_REPRO,
+    },
+    Entry {
+        match_prefixes: &["e271-ba-conflict"],
+        policy: &E271_RESEARCH_EVAL,
     },
     Entry {
         match_prefixes: &["corpus/", "built", "generated", "png-", "gif-", "apng"],
@@ -397,5 +413,6 @@ mod tests {
             "imazen26-screenshots"
         );
         assert_eq!(lookup("imazen26-2000-unsplash-people").id, "unsplash");
+        assert_eq!(lookup("e271-ba-conflict").id, "e271-research-eval");
     }
 }

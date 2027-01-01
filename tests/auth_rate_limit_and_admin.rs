@@ -319,6 +319,7 @@ async fn sign_in_is_open_rate_limited_and_only_grants_admin_to_the_roster() -> R
     assert_eq!(
         admin_ids,
         vec![
+            "e271-ba-conflict",
             "zensim-adjudication",
             "ssim2-photo-control",
             "zensr-dejpeg",

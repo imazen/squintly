@@ -443,6 +443,34 @@ pub const STUDIES: &[Study] = &[
             pairwise_only: true,
         },
     },
+    Study {
+        id: "e271-ba-conflict",
+        number: "06",
+        label: "Butteraugli vs ExBA4 RDO conflicts (curated A/B)",
+        short_name: "RDO Conflict",
+        created_at: "2027-01-01",
+        updated_at: "2027-01-01",
+        default_status: StudyStatus::Draft,
+        min_viable_ratings: 100,
+        ideal_ratings: 260,
+        is_default: false,
+        summary: "When Butteraugli and the four other perceptual metrics disagree on two \
+                  size-matched codec outputs, which one actually looks closer to the original? \
+                  26 visually audited 512px crops (+4 hidden repeats, +2 clear checks).",
+        trial_style: "32 A/B comparisons on 512px crops (~3–5 min).",
+        p_repeat: 0.0,
+        unlisted: true,
+        exclusion_default: false,
+        sampler: SamplerConfig {
+            p_single: 0.0,
+            p_honeypot: 0.0,
+            p_anchor: 0.0,
+            content: ContentFilter::Any,
+            pairing: PairingRule::FromManifest,
+            p_golden_pair: 0.0,
+            pairwise_only: true,
+        },
+    },
 ];
 
 pub fn by_id(id: &str) -> Option<&'static Study> {

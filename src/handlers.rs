@@ -192,6 +192,7 @@ pub struct CreateSessionResp {
 
 pub async fn create_session(
     State(state): State<SharedState>,
+    headers: HeaderMap,
     Json(req): Json<CreateSessionReq>,
 ) -> Result<Json<CreateSessionResp>, AppError> {
     let observer_id = match req.observer_id {
@@ -200,6 +201,7 @@ pub async fn create_session(
     };
     let session_id = Uuid::new_v4().to_string();
     let now = now_ms();
+    let is_admin = caller_is_admin(&state.pool, &headers).await;
 
     let study = match req
         .study_id
@@ -207,16 +209,20 @@ pub async fn create_session(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(id) => crate::studies::by_id(id).ok_or_else(|| {
-            AppError::BadRequest(format!(
-                "unknown study_id {id:?}; known: {:?}",
-                crate::studies::STUDIES
-                    .iter()
-                    .map(|s| s.id)
-                    .collect::<Vec<_>>()
-            ))
-        })?,
-        None => crate::studies::default_study(),
+        Some(id) => {
+            let st = crate::studies::by_id(id).ok_or_else(|| {
+                AppError::BadRequest(format!(
+                    "unknown study_id {id:?}; known: {:?}",
+                    crate::studies::STUDIES
+                        .iter()
+                        .map(|s| s.id)
+                        .collect::<Vec<_>>()
+                ))
+            })?;
+            crate::study_state::require_participation(&state.pool, st, is_admin).await?;
+            st
+        }
+        None => crate::study_state::resolve_default_live_study(&state.pool).await?,
     };
 
     sqlx::query(
@@ -579,6 +585,7 @@ async fn enhance_pair_with_asap(
 
 pub async fn next_trial(
     State(state): State<SharedState>,
+    headers: HeaderMap,
     Query(q): Query<NextTrialQuery>,
 ) -> Result<Json<TrialPayload>, AppError> {
     // Read the session's supported_codecs and filter the sampler accordingly.
@@ -608,6 +615,9 @@ pub async fn next_trial(
             crate::studies::default_study()
         }
     };
+
+    let is_admin = caller_is_admin(&state.pool, &headers).await;
+    crate::study_state::require_participation(&state.pool, study, is_admin).await?;
 
     let sampler = study.sampler;
 
@@ -1065,9 +1075,24 @@ pub struct ResponseAck {
 
 pub async fn record_response(
     State(state): State<SharedState>,
+    headers: HeaderMap,
     Path(trial_id): Path<String>,
     Json(req): Json<ResponseReq>,
 ) -> Result<Json<ResponseAck>, AppError> {
+    // Enforce study lifecycle on submissions too, so pausing or archiving a
+    // study immediately blocks already-open tabs from writing new responses.
+    let trial_study: Option<(String,)> = sqlx::query_as(
+        "SELECT s.study_id FROM trials t JOIN sessions s ON s.id = t.session_id WHERE t.id = ?",
+    )
+    .bind(&trial_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some((study_id,)) = trial_study {
+        if let Some(study) = crate::studies::by_id(&study_id) {
+            let is_admin = caller_is_admin(&state.pool, &headers).await;
+            crate::study_state::require_participation(&state.pool, study, is_admin).await?;
+        }
+    }
     // Already answered? Then this is a correction, not a new judgement.
     //
     // Allowed within the last `UNDO_DEPTH` responses of the session. Noticing a
@@ -1335,18 +1360,88 @@ pub async fn proxy_encoding(
     Ok((StatusCode::OK, headers, Bytes::from(bytes)).into_response())
 }
 
-/// The studies an observer may join. Unlisted ones are omitted; they are still
-/// selectable by id for operator runs.
-pub async fn list_studies() -> Json<Vec<&'static crate::studies::Study>> {
-    Json(crate::studies::listed())
+async fn caller_is_admin(pool: &SqlitePool, headers: &HeaderMap) -> bool {
+    signed_in(pool, headers)
+        .await
+        .ok()
+        .flatten()
+        .map(|s| s.is_admin)
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Serialize)]
+pub struct StudyView {
+    pub id: &'static str,
+    pub number: &'static str,
+    pub label: &'static str,
+    pub short_name: &'static str,
+    pub summary: &'static str,
+    pub trial_style: &'static str,
+    pub created_at: &'static str,
+    pub updated_at: String,
+    pub status: crate::studies::StudyStatus,
+    pub unlisted: bool,
+    pub min_viable_ratings: u32,
+    pub ideal_ratings: u32,
+    pub is_default: bool,
+    pub p_repeat: f32,
+    pub exclusion_default: bool,
+}
+
+/// The studies an observer may join, sorted newest created first.
+///
+/// Non-admins see only `live` studies. Signed-in admins also see `draft`
+/// studies so they can preview staged studies live before promoting or
+/// archiving them. `paused` and `archived` studies block participation and are
+/// never offered in the selectable picker.
+pub async fn list_studies(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<StudyView>>, AppError> {
+    let is_admin = caller_is_admin(&state.pool, &headers).await;
+    let overrides = crate::study_state::load_overrides(&state.pool).await?;
+    let mut out = Vec::new();
+    for st in crate::studies::STUDIES {
+        let eff = crate::study_state::resolve(st, &overrides);
+        if !eff.status.allows_participation(is_admin) {
+            continue;
+        }
+        out.push(StudyView {
+            id: st.id,
+            number: st.number,
+            label: st.label,
+            short_name: st.short_name,
+            summary: st.summary,
+            trial_style: st.trial_style,
+            created_at: st.created_at,
+            updated_at: eff.updated_at,
+            status: eff.status,
+            unlisted: eff.status != crate::studies::StudyStatus::Live,
+            min_viable_ratings: st.min_viable_ratings,
+            ideal_ratings: st.ideal_ratings,
+            is_default: st.is_default,
+            p_repeat: st.p_repeat,
+            exclusion_default: st.exclusion_default,
+        });
+    }
+    out.sort_by(|a, b| {
+        crate::studies::cmp_newest_first(a.created_at, a.number, b.created_at, b.number)
+    });
+    Ok(Json(out))
 }
 
 #[derive(Debug, Serialize)]
 pub struct StudyProgress {
     pub id: &'static str,
+    pub number: &'static str,
     pub short_name: &'static str,
     pub label: &'static str,
+    pub summary: &'static str,
     pub is_default: bool,
+    pub status: crate::studies::StudyStatus,
+    pub created_at: &'static str,
+    pub updated_at: String,
+    pub planned_pairs: i64,
     /// Responses recorded against this study.
     pub responses: i64,
     pub min_viable_ratings: u32,
@@ -1355,39 +1450,123 @@ pub struct StudyProgress {
     pub observers: i64,
 }
 
+async fn build_study_progress(
+    pool: &SqlitePool,
+    st: &'static crate::studies::Study,
+    eff: crate::study_state::EffectiveStudyState,
+    planned_pairs: i64,
+) -> Result<StudyProgress, sqlx::Error> {
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COUNT(DISTINCT s.observer_id) \
+         FROM responses r \
+         JOIN trials t ON t.id = r.trial_id \
+         JOIN sessions s ON s.id = t.session_id \
+         WHERE s.study_id = ?",
+    )
+    .bind(st.id)
+    .fetch_one(pool)
+    .await?;
+    Ok(StudyProgress {
+        id: st.id,
+        number: st.number,
+        short_name: st.short_name,
+        label: st.label,
+        summary: st.summary,
+        is_default: st.is_default,
+        status: eff.status,
+        created_at: st.created_at,
+        updated_at: eff.updated_at,
+        planned_pairs,
+        responses: counts.0,
+        min_viable_ratings: st.min_viable_ratings,
+        ideal_ratings: st.ideal_ratings,
+        observers: counts.1,
+    })
+}
+
 /// GET /api/studies/progress
 ///
-/// What each study still needs. Published because "how much is left?" is the
-/// question a contributor actually has, and answering it with a raw response
-/// count means nothing without the target beside it — 400 ratings is most of
-/// the way for one study and a rounding error for another.
+/// What each study still needs, sorted most recent created first.
+///
+/// Non-admins see `live` and `paused` studies (drafts and archived studies are
+/// hidden). Signed-in admins see all studies (`draft`, `live`, `paused`,
+/// `archived`) so drafts can be staged, previewed, promoted, or archived right
+/// from the live site.
 pub async fn study_progress(
     State(state): State<SharedState>,
+    headers: HeaderMap,
 ) -> Result<Json<Vec<StudyProgress>>, AppError> {
+    let is_admin = caller_is_admin(&state.pool, &headers).await;
+    let overrides = crate::study_state::load_overrides(&state.pool).await?;
+    let pair_counts: Vec<(String, i64)> =
+        sqlx::query_as("SELECT study_id, COUNT(*) FROM study_pairs GROUP BY study_id")
+            .fetch_all(&state.pool)
+            .await?;
+    let by_study: std::collections::HashMap<String, i64> = pair_counts.into_iter().collect();
+
     let mut out = Vec::new();
-    for st in crate::studies::listed() {
-        let counts: (i64, i64) = sqlx::query_as(
-            "SELECT COUNT(*), COUNT(DISTINCT s.observer_id) \
-             FROM responses r \
-             JOIN trials t ON t.id = r.trial_id \
-             JOIN sessions s ON s.id = t.session_id \
-             WHERE s.study_id = ?",
-        )
-        .bind(st.id)
+    for st in crate::studies::STUDIES {
+        let eff = crate::study_state::resolve(st, &overrides);
+        let visible = if is_admin {
+            true
+        } else {
+            matches!(
+                eff.status,
+                crate::studies::StudyStatus::Live | crate::studies::StudyStatus::Paused
+            )
+        };
+        if !visible {
+            continue;
+        }
+        let planned = by_study.get(st.id).copied().unwrap_or(0);
+        out.push(build_study_progress(&state.pool, st, eff, planned).await?);
+    }
+    out.sort_by(|a, b| {
+        crate::studies::cmp_newest_first(a.created_at, a.number, b.created_at, b.number)
+    });
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetStudyStatusReq {
+    pub status: crate::studies::StudyStatus,
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Optional: signed-in admins on `SQUINTLY_ADMIN_EMAILS` need no token.
+    #[serde(default)]
+    pub admin_token: Option<String>,
+}
+
+/// POST /api/admin/studies/{id}/status
+///
+/// Admin-only lifecycle transition (`draft -> live | archived`,
+/// `live -> paused | archived`, `paused -> live | archived`,
+/// `archived -> draft`). Every transition is recorded in `study_state_events`.
+pub async fn set_study_status(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Path(study_id): Path<String>,
+    Json(req): Json<SetStudyStatusReq>,
+) -> Result<Json<StudyProgress>, AppError> {
+    crate::curator::require_admin(&state.pool, &headers, &req.admin_token).await?;
+    let study = crate::studies::by_id(study_id.trim())
+        .ok_or_else(|| AppError::NotFound(format!("unknown study_id {study_id:?}")))?;
+    let actor = signed_in(&state.pool, &headers)
+        .await
+        .ok()
+        .flatten()
+        .map(|s| s.email)
+        .unwrap_or_else(|| "token".to_string());
+    let eff =
+        crate::study_state::set_status(&state.pool, study, req.status, &actor, req.note.as_deref())
+            .await?;
+    let (planned,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM study_pairs WHERE study_id = ?")
+        .bind(study.id)
         .fetch_one(&state.pool)
         .await?;
-        out.push(StudyProgress {
-            id: st.id,
-            short_name: st.short_name,
-            label: st.label,
-            is_default: st.is_default,
-            responses: counts.0,
-            min_viable_ratings: st.min_viable_ratings,
-            ideal_ratings: st.ideal_ratings,
-            observers: counts.1,
-        });
-    }
-    Ok(Json(out))
+    Ok(Json(
+        build_study_progress(&state.pool, study, eff, planned).await?,
+    ))
 }
 
 // ---------- export ----------
@@ -1834,7 +2013,7 @@ pub async fn leaderboard(
                 Some((n, ok)) if n > 0 => Some(ok as f32 / n as f32),
                 _ => None,
             },
-            self_agreement: (comparable > 0).then(|| agree as f32 / comparable as f32),
+            self_agreement: (comparable > 0).then_some(agree as f32 / comparable as f32),
             repeat_pairs: comparable,
             // Dwell has been recorded since the first migration, so it spans
             // every response; swaps only exist on instrumented ones.
@@ -2751,63 +2930,6 @@ impl IntoResponse for AppError {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// New export columns must come with a schema bump, or a downstream
-    /// consumer has no way to tell a v1 file from a v2 one.
-    #[test]
-    fn responses_schema_version_reflects_the_appended_columns() {
-        assert_eq!(
-            schema_version(ExportKind::Responses),
-            10,
-            "v2 added study_id + pan/visible telemetry; v3 the participant exclusion \
-             disposition; v4 input_mode + keyboard_used + ui_ready_ms; v5 source_corpus + \
-             content_class; v6 per-view dwell, switch_count and repeat_of_trial_id; \
-             v7 response revisions; v8 cant_tell_hint_ms; v9 source_filename, which is what makes the \
-             canonical train/val/test split recomputable from an export; v10 \
-             process_nudges_seen, without which a mid-session nudge to compare \
-             more shifts switch_count and dwell_ms with nothing on the row \
-             saying so. Bump whenever columns change."
-        );
-        assert_eq!(schema_version(ExportKind::Pareto), 1, "pareto is unchanged");
-    }
-
-    #[test]
-    fn export_manifest_hashes_body_and_counts_rows() {
-        let body = "image_id\tsize\tconfig_name\n\
-                    img1\tS\tmozjpeg-q40\n\
-                    img2\tM\tzenwebp-q70\n\
-                    img3\tL\tzenjxl-d2\n";
-        let m = build_export_manifest(ExportKind::Pareto, body);
-        assert_eq!(m.kind, "pareto");
-        assert_eq!(m.schema_version, 1);
-        assert_eq!(m.row_count, 3); // header excluded
-        assert_eq!(m.body_bytes, body.len() as u64);
-        // sha256 of the body should be deterministic and 64 hex chars.
-        assert_eq!(m.sha256.len(), 64);
-        let again = build_export_manifest(ExportKind::Pareto, body);
-        assert_eq!(m.sha256, again.sha256, "sha256 should be deterministic");
-        // Different body → different hash.
-        let other = build_export_manifest(ExportKind::Pareto, "image_id\tsize\nimg1\tS\n");
-        assert_ne!(m.sha256, other.sha256);
-        assert_eq!(m.source_query, "src/export.rs::pareto_tsv");
-        assert_eq!(m.redistribution, "private — not for redistribution");
-    }
-
-    #[test]
-    fn export_manifest_handles_empty_body() {
-        // Header-only TSV (no data rows) should report row_count = 0.
-        let m = build_export_manifest(ExportKind::Responses, "trial_id\tsession_id\n");
-        assert_eq!(m.row_count, 0);
-
-        // Truly empty body → saturating_sub keeps row_count at 0.
-        let m2 = build_export_manifest(ExportKind::Responses, "");
-        assert_eq!(m2.row_count, 0);
-    }
-}
-
 /// How many answers back an observer may reach to correct one.
 ///
 /// Was 1 — strictly "the response you just gave". That window is too narrow for
@@ -2885,4 +3007,61 @@ pub async fn canonical_observer_id(
             .fetch_optional(pool)
             .await?;
     Ok(row.map(|(c,)| c).unwrap_or_else(|| observer_id.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// New export columns must come with a schema bump, or a downstream
+    /// consumer has no way to tell a v1 file from a v2 one.
+    #[test]
+    fn responses_schema_version_reflects_the_appended_columns() {
+        assert_eq!(
+            schema_version(ExportKind::Responses),
+            10,
+            "v2 added study_id + pan/visible telemetry; v3 the participant exclusion \
+             disposition; v4 input_mode + keyboard_used + ui_ready_ms; v5 source_corpus + \
+             content_class; v6 per-view dwell, switch_count and repeat_of_trial_id; \
+             v7 response revisions; v8 cant_tell_hint_ms; v9 source_filename, which is what makes the \
+             canonical train/val/test split recomputable from an export; v10 \
+             process_nudges_seen, without which a mid-session nudge to compare \
+             more shifts switch_count and dwell_ms with nothing on the row \
+             saying so. Bump whenever columns change."
+        );
+        assert_eq!(schema_version(ExportKind::Pareto), 1, "pareto is unchanged");
+    }
+
+    #[test]
+    fn export_manifest_hashes_body_and_counts_rows() {
+        let body = "image_id\tsize\tconfig_name\n\
+                    img1\tS\tmozjpeg-q40\n\
+                    img2\tM\tzenwebp-q70\n\
+                    img3\tL\tzenjxl-d2\n";
+        let m = build_export_manifest(ExportKind::Pareto, body);
+        assert_eq!(m.kind, "pareto");
+        assert_eq!(m.schema_version, 1);
+        assert_eq!(m.row_count, 3); // header excluded
+        assert_eq!(m.body_bytes, body.len() as u64);
+        // sha256 of the body should be deterministic and 64 hex chars.
+        assert_eq!(m.sha256.len(), 64);
+        let again = build_export_manifest(ExportKind::Pareto, body);
+        assert_eq!(m.sha256, again.sha256, "sha256 should be deterministic");
+        // Different body → different hash.
+        let other = build_export_manifest(ExportKind::Pareto, "image_id\tsize\nimg1\tS\n");
+        assert_ne!(m.sha256, other.sha256);
+        assert_eq!(m.source_query, "src/export.rs::pareto_tsv");
+        assert_eq!(m.redistribution, "private — not for redistribution");
+    }
+
+    #[test]
+    fn export_manifest_handles_empty_body() {
+        // Header-only TSV (no data rows) should report row_count = 0.
+        let m = build_export_manifest(ExportKind::Responses, "trial_id\tsession_id\n");
+        assert_eq!(m.row_count, 0);
+
+        // Truly empty body → saturating_sub keeps row_count at 0.
+        let m2 = build_export_manifest(ExportKind::Responses, "");
+        assert_eq!(m2.row_count, 0);
+    }
 }

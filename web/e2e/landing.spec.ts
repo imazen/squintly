@@ -4,6 +4,7 @@ import {
   clickBegin,
   completeProfileAndStart,
   gotoLanding,
+  signInAsAdmin,
   submitOneTrial,
 } from './helpers';
 
@@ -73,12 +74,75 @@ test.describe('the front page', () => {
   test('shows each study against its own targets', async ({ page }) => {
     await gotoLanding(page);
     const goals = page.locator('.goal');
-    expect(await goals.count()).toBeGreaterThan(0);
+    expect(await goals.count()).toBeGreaterThanOrEqual(2);
     const first = goals.first();
+    await expect(first.locator('.goal-num')).toHaveText(/^\d{2}$/);
     await expect(first.locator('.goal-name')).not.toBeEmpty();
+    await expect(first.locator('.goal-dates')).toContainText(/Created \d{4}-\d{2}-\d{2} · Updated \d{4}-\d{2}-\d{2}/);
     await expect(first.locator('.goal-bar')).toBeVisible();
     // The legend names a threshold, so the bar cannot be an unlabelled sliver.
     await expect(first.locator('.goal-legend')).toContainText(/\d/);
+
+    // Sorted most-recent-created first (`02` Non-photo check before `01` Web quality).
+    const nums = await goals.locator('.goal-num').allTextContents();
+    expect(nums.slice(0, 2)).toEqual(['02', '01']);
+    // Draft and archived studies are hidden from non-admins.
+    await expect(page.locator('.goal[data-status="draft"]')).toHaveCount(0);
+    await expect(page.locator('.goal[data-status="archived"]')).toHaveCount(0);
+  });
+
+  test('home page renders cleanly with zero console errors or horizontal overflow across viewports', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 768, height: 1024 },
+      { width: 1440, height: 900 },
+    ]) {
+      await page.setViewportSize(vp);
+      await gotoLanding(page);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow, `no horizontal overflow at ${vp.width}x${vp.height}`).toBeLessThanOrEqual(1);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test('admin sees staged drafts on the home page and can pause/resume live studies', async ({
+    page,
+    coefficientPort,
+  }) => {
+    await gotoLanding(page);
+    await signInAsAdmin(page, coefficientPort);
+    await page.goto('/');
+    await expect(page.locator('[data-screen="landing"]')).toBeVisible();
+
+    // Admin sees staged drafts (e.g. `05` Adjudication) and collapsed archived studies.
+    const draftCard = page.locator('.goal[data-study="zensim-adjudication"]');
+    await expect(draftCard).toBeVisible();
+    await expect(draftCard).toHaveAttribute('data-status', 'draft');
+    await expect(draftCard.locator('.goal-num')).toHaveText('05');
+    await expect(draftCard.locator('.status-pill')).toHaveText(/Draft/i);
+    await expect(draftCard.getByRole('button', { name: 'Preview' })).toBeVisible();
+    await expect(draftCard.getByRole('button', { name: 'Promote' })).toBeVisible();
+    await expect(draftCard.getByRole('button', { name: 'Archive' })).toBeVisible();
+
+    await expect(page.locator('.archived-studies')).toBeVisible();
+
+    // Pause `main` (`01`), confirm it flips to Paused with no Open button, then resume it.
+    const mainCard = page.locator('.goal[data-study="main"]');
+    await mainCard.getByRole('button', { name: 'Pause' }).click();
+    await expect(mainCard).toHaveAttribute('data-status', 'paused');
+    await expect(mainCard.locator('.goal-open')).toHaveCount(0);
+    await mainCard.getByRole('button', { name: 'Resume' }).click();
+    await expect(mainCard).toHaveAttribute('data-status', 'live');
+    await expect(mainCard.locator('.goal-open')).toBeVisible();
   });
 
   // A board you cannot find yourself on is a scoreboard for other people.

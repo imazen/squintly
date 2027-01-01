@@ -85,8 +85,11 @@ export async function nextTrial(session_id: string): Promise<TrialPayload> {
   return r.json();
 }
 
+export type StudyStatus = 'draft' | 'live' | 'paused' | 'archived';
+
 export interface Study {
   id: string;
+  number: string;
   label: string;
   /// Two words, for the corner of the trial screen. The full `label` is a
   /// sentence — fine in a picker, useless in the one line of chrome above a
@@ -95,6 +98,9 @@ export interface Study {
   is_default: boolean;
   summary: string;
   trial_style: string;
+  created_at: string;
+  updated_at: string;
+  status: StudyStatus;
   unlisted: boolean;
 }
 
@@ -257,9 +263,15 @@ export async function signOut(): Promise<void> {
 
 export interface StudyProgress {
   id: string;
+  number: string;
   short_name: string;
   label: string;
+  summary: string;
   is_default: boolean;
+  status: StudyStatus;
+  created_at: string;
+  updated_at: string;
+  planned_pairs: number;
   responses: number;
   min_viable_ratings: number;
   ideal_ratings: number;
@@ -269,6 +281,23 @@ export interface StudyProgress {
 export async function studyProgress(): Promise<StudyProgress[]> {
   const r = await fetch('/api/studies/progress');
   if (!r.ok) throw new Error(`studyProgress ${r.status}`);
+  return r.json();
+}
+
+export async function setStudyStatus(
+  studyId: string,
+  status: StudyStatus,
+  note?: string,
+): Promise<StudyProgress> {
+  const r = await fetch(`/api/admin/studies/${encodeURIComponent(studyId)}/status`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ status, note: note ?? null }),
+  });
+  if (!r.ok) {
+    const text = await r.text();
+    throw new Error(text || `setStudyStatus ${r.status}`);
+  }
   return r.json();
 }
 

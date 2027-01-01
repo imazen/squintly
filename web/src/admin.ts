@@ -13,10 +13,12 @@
 
 import {
   listLeaderboard,
+  setStudyStatus,
   studyProgress,
   whoami,
   type LeaderboardRow,
   type StudyProgress,
+  type StudyStatus,
 } from './api';
 import { showReport } from './report';
 
@@ -37,15 +39,36 @@ interface Stats {
   build_commit: string;
 }
 
+function adminStudyActions(s: StudyProgress): string {
+  switch (s.status) {
+    case 'draft':
+      return `<button class="admin-study-action secondary" data-study-id="${escapeHtml(s.id)}" data-next-status="live">Promote</button>
+              <button class="admin-study-action" data-study-id="${escapeHtml(s.id)}" data-next-status="archived">Archive</button>`;
+    case 'live':
+      return `<button class="admin-study-action" data-study-id="${escapeHtml(s.id)}" data-next-status="paused">Pause</button>
+              <button class="admin-study-action" data-study-id="${escapeHtml(s.id)}" data-next-status="archived">Archive</button>`;
+    case 'paused':
+      return `<button class="admin-study-action secondary" data-study-id="${escapeHtml(s.id)}" data-next-status="live">Resume</button>
+              <button class="admin-study-action" data-study-id="${escapeHtml(s.id)}" data-next-status="archived">Archive</button>`;
+    case 'archived':
+      return `<button class="admin-study-action" data-study-id="${escapeHtml(s.id)}" data-next-status="draft">Restore to draft</button>`;
+  }
+}
+
 function studyLine(s: StudyProgress): string {
   const viable = s.responses >= s.min_viable_ratings;
-  return `<tr>
-    <td>${escapeHtml(s.short_name)}${s.is_default ? ' <span class="you">default</span>' : ''}</td>
-    <td>${s.responses.toLocaleString()}</td>
-    <td>${s.min_viable_ratings.toLocaleString()}</td>
-    <td>${s.ideal_ratings.toLocaleString()}</td>
+  const pairsNote = s.planned_pairs > 0 ? ` · ${s.planned_pairs} pairs` : '';
+  return `<tr data-study-row="${escapeHtml(s.id)}" data-status="${s.status}">
+    <td><span class="goal-num">${escapeHtml(s.number)}</span> ${escapeHtml(s.short_name)}${
+      s.is_default ? ' <span class="you">default</span>' : ''
+    }<div class="goal-dates muted">Created ${escapeHtml(s.created_at)} · Updated ${escapeHtml(
+      s.updated_at,
+    )}${pairsNote}</div></td>
+    <td><span class="status-pill status-${s.status}">${escapeHtml(s.status)}</span></td>
+    <td>${s.responses.toLocaleString()} / ${s.min_viable_ratings.toLocaleString()}</td>
     <td>${s.observers}</td>
-    <td class="${viable ? 'ok' : 'warn-cell'}">${viable ? 'usable' : 'below minimum'}</td>
+    <td class="${viable ? 'ok' : 'warn-cell'}">${viable ? 'usable' : 'below min'}</td>
+    <td><div class="goal-actions">${adminStudyActions(s)}</div></td>
   </tr>`;
 }
 
@@ -88,8 +111,9 @@ export async function showAdmin(root: HTMLElement, onBack: () => void): Promise<
   root.innerHTML = `
     <div class="screen admin" data-screen="admin">
       <h1>Study operations</h1>
-      <p class="muted">Read-only. Exclusion is a recorded disposition, not a button —
-        see <code>exclusion.rs</code>.</p>
+      <p class="muted">Exclusion is a recorded disposition — see <code>exclusion.rs</code>.
+        Study lifecycle transitions (draft / live / paused / archived) are audited in
+        <code>study_state_events</code>.</p>
       <div id="admin-body" class="muted">Loading…</div>
       <div class="row"><button id="admin-back" class="primary">Back to rating</button></div>
     </div>`;
@@ -120,9 +144,10 @@ export async function showAdmin(root: HTMLElement, onBack: () => void): Promise<
 
       <section class="landing-panel">
         <h2>Studies</h2>
+        <div id="admin-status-error" class="goal-error" role="alert"></div>
         <table class="board">
-          <thead><tr><th>Study</th><th>Ratings</th><th>Min viable</th><th>Ideal</th>
-            <th>Reviewers</th><th>State</th></tr></thead>
+          <thead><tr><th>Study</th><th>Status</th><th>Ratings / Min viable</th>
+            <th>Reviewers</th><th>Data</th><th>Actions</th></tr></thead>
           <tbody>${goals.map(studyLine).join('')}</tbody>
         </table>
       </section>
@@ -162,6 +187,23 @@ export async function showAdmin(root: HTMLElement, onBack: () => void): Promise<
     // Bound after the body is written, not before: the button does not exist
     // until this innerHTML lands, and a listener attached earlier would silently
     // bind nothing.
+    host.querySelectorAll<HTMLButtonElement>('.admin-study-action').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const studyId = btn.dataset.studyId;
+        const nextStatus = btn.dataset.nextStatus as StudyStatus | undefined;
+        if (!studyId || !nextStatus) return;
+        const errBox = host.querySelector<HTMLElement>('#admin-status-error');
+        if (errBox) errBox.textContent = '';
+        btn.disabled = true;
+        try {
+          await setStudyStatus(studyId, nextStatus);
+          await showAdmin(root, onBack);
+        } catch (e) {
+          btn.disabled = false;
+          if (errBox) errBox.textContent = (e as Error).message;
+        }
+      });
+    });
     host
       .querySelector<HTMLButtonElement>('#admin-report')
       ?.addEventListener('click', () => void showReport(root, () => void showAdmin(root, onBack)));

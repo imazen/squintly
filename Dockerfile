@@ -27,6 +27,7 @@ COPY Cargo.toml Cargo.lock ./
 # 2026-07-27). SQUINTLY_BUILD_COMMIT can also be passed as a build arg by CI.
 COPY build.rs ./
 COPY src/ ./src/
+COPY benches/ ./benches/
 COPY migrations/ ./migrations/
 COPY tests/ ./tests/
 COPY --from=web /web/dist ./web/dist
